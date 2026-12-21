@@ -773,27 +773,70 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 #pragma mark - Synchronous HTTP Helpers (NSURLSession)
 
 - (NSDictionary *)syncHttpRequest:(NSURLRequest *)request error:(NSString **)outError {
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    __block NSData *respData = nil;
-    __block NSHTTPURLResponse *httpResp = nil;
-    __block NSError *reqErr = nil;
+    NSInteger maxAttempts = 3;
+    NSError *lastErr = nil;
+    NSHTTPURLResponse *httpResp = nil;
+    NSData *respData = nil;
+    BOOL timedOut = NO;
 
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.timeoutIntervalForRequest = 20.0;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+    for (NSInteger attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) {
+            [NSThread sleepForTimeInterval:0.7];
+        }
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block NSData *attemptData = nil;
+        __block NSHTTPURLResponse *attemptResp = nil;
+        __block NSError *attemptErr = nil;
 
-    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        respData = data;
-        httpResp = (NSHTTPURLResponse *)response;
-        reqErr = error;
-        dispatch_semaphore_signal(sem);
-    }] resume];
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 20.0;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
 
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(22 * NSEC_PER_SEC)));
-    [session invalidateAndCancel];
+        [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            attemptData = data;
+            attemptResp = (NSHTTPURLResponse *)response;
+            attemptErr = error;
+            dispatch_semaphore_signal(sem);
+        }] resume];
 
-    if (reqErr) {
-        if (outError) *outError = reqErr.localizedDescription;
+        long waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(22 * NSEC_PER_SEC)));
+        [session invalidateAndCancel];
+
+        if (waitRes != 0) {
+            timedOut = YES;
+            lastErr = nil;
+            continue;
+        }
+        timedOut = NO;
+        if (!attemptErr) {
+            respData = attemptData;
+            httpResp = attemptResp;
+            lastErr = nil;
+            break;
+        }
+        lastErr = attemptErr;
+        NSInteger code = attemptErr.code;
+        BOOL isTransient = (code == NSURLErrorNotConnectedToInternet ||
+                            code == NSURLErrorNetworkConnectionLost ||
+                            code == NSURLErrorTimedOut ||
+                            code == NSURLErrorCannotFindHost ||
+                            code == NSURLErrorDNSLookupFailed);
+        if (!isTransient) break;
+    }
+
+    if (timedOut) {
+        if (outError) *outError = [self locVi:@"Yêu cầu quá thời gian chờ (timeout)." en:@"Request timed out."];
+        return nil;
+    }
+    if (lastErr) {
+        NSString *msg = lastErr.localizedDescription ?: [self locVi:@"Lỗi kết nối mạng." en:@"Network connection error."];
+        NSString *host = [[request.URL host] lowercaseString] ?: @"";
+        BOOL isLanHost = ([host hasPrefix:@"192.168."] || [host hasPrefix:@"10."] || [host hasPrefix:@"172."] || [host hasSuffix:@".local"]);
+        if (lastErr.code == NSURLErrorNotConnectedToInternet && isLanHost) {
+            msg = [msg stringByAppendingString:[self locVi:@" (Kiểm tra: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Mạng cục bộ → bật AntigravitySwitcher)"
+                                                        en:@" (Check: System Settings → Privacy & Security → Local Network → enable AntigravitySwitcher)"]];
+        }
+        if (outError) *outError = msg;
         return nil;
     }
     NSInteger status = httpResp ? httpResp.statusCode : 0;
@@ -2249,22 +2292,54 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         }
     }
 
-    NSInteger contentLength = [headers[@"content-length"] integerValue];
-    if (contentLength < 0 || contentLength > 16 * 1024 * 1024) contentLength = 0;
-
+    NSString *transferEnc = [[headers[@"transfer-encoding"] lowercaseString] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    BOOL isChunked = [transferEnc containsString:@"chunked"];
     NSUInteger bodyStart = sepRange.location + sepRange.length;
-    NSMutableData *bodyData = [NSMutableData data];
+    NSMutableData *rawBody = [NSMutableData data];
     if (bufData.length > bodyStart) {
-        [bodyData appendData:[bufData subdataWithRange:NSMakeRange(bodyStart, bufData.length - bodyStart)]];
+        [rawBody appendData:[bufData subdataWithRange:NSMakeRange(bodyStart, bufData.length - bodyStart)]];
     }
 
-    while ((NSInteger)bodyData.length < contentLength) {
-        ssize_t n = recv(conn, chunk, sizeof(chunk), 0);
-        if (n <= 0) break;
-        [bodyData appendBytes:chunk length:(NSUInteger)n];
-    }
-    if ((NSInteger)bodyData.length > contentLength && contentLength >= 0) {
-        bodyData = [[bodyData subdataWithRange:NSMakeRange(0, (NSUInteger)contentLength)] mutableCopy];
+    NSMutableData *bodyData = [NSMutableData data];
+    if (isChunked) {
+        NSData *endMarker = [@"0\r\n\r\n" dataUsingEncoding:NSASCIIStringEncoding];
+        while (rawBody.length < 16 * 1024 * 1024) {
+            NSRange endRange = [rawBody rangeOfData:endMarker options:0 range:NSMakeRange(0, rawBody.length)];
+            if (endRange.location != NSNotFound) break;
+            ssize_t n = recv(conn, chunk, sizeof(chunk), 0);
+            if (n <= 0) break;
+            [rawBody appendBytes:chunk length:(NSUInteger)n];
+        }
+        // Decode HTTP chunked transfer-encoding
+        NSData *crlf = [@"\r\n" dataUsingEncoding:NSASCIIStringEncoding];
+        NSUInteger pos = 0;
+        while (pos < rawBody.length) {
+            NSRange lineEnd = [rawBody rangeOfData:crlf options:0 range:NSMakeRange(pos, rawBody.length - pos)];
+            if (lineEnd.location == NSNotFound) break;
+            NSData *sizeData = [rawBody subdataWithRange:NSMakeRange(pos, lineEnd.location - pos)];
+            NSString *sizeStr = [[[NSString alloc] initWithData:sizeData encoding:NSASCIIStringEncoding] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSRange semi = [sizeStr rangeOfString:@";"];
+            if (semi.location != NSNotFound) sizeStr = [sizeStr substringToIndex:semi.location];
+            unsigned long chunkLen = strtoul([sizeStr UTF8String], NULL, 16);
+            pos = lineEnd.location + lineEnd.length;
+            if (chunkLen == 0) break;
+            if (pos + chunkLen > rawBody.length) break;
+            [bodyData appendData:[rawBody subdataWithRange:NSMakeRange(pos, (NSUInteger)chunkLen)]];
+            pos += (NSUInteger)chunkLen;
+            if (pos + 2 <= rawBody.length) pos += 2; // skip trailing CRLF
+        }
+    } else {
+        NSInteger contentLength = [headers[@"content-length"] integerValue];
+        if (contentLength < 0 || contentLength > 16 * 1024 * 1024) contentLength = 0;
+        bodyData = rawBody;
+        while ((NSInteger)bodyData.length < contentLength) {
+            ssize_t n = recv(conn, chunk, sizeof(chunk), 0);
+            if (n <= 0) break;
+            [bodyData appendBytes:chunk length:(NSUInteger)n];
+        }
+        if ((NSInteger)bodyData.length > contentLength && contentLength >= 0) {
+            bodyData = [[bodyData subdataWithRange:NSMakeRange(0, (NSUInteger)contentLength)] mutableCopy];
+        }
     }
 
     return @{

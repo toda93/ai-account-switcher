@@ -1203,40 +1203,45 @@ function openSkillViewModal(skillName) {
 
 async function runTwoWaySkillSync(host, pin, btn) {
   if (btn) btn.disabled = true;
-  showToast(t('skillsComparing'), 'info');
-  const res = await nativeCall('compareSkillsWithPeer', { host, pin });
-  if (btn) btn.disabled = false;
-  if (!res.success) {
-    showToast(res.error || t('toastSkillCompareFailed'), 'error');
-    return;
-  }
-
-  const pullCount = (res.auto_pull || []).length;
-  const pushCount = (res.auto_push || []).length;
-  const sameCount = (res.same || []).length;
-  const conflicts = res.conflicts || [];
-
-  if (conflicts.length === 0) {
-    if (pullCount === 0 && pushCount === 0) {
-      showToast(sameCount > 0 ? t('skillsAllSynced').replace('{n}', sameCount) : t('skillsNoneFound'), 'success');
+  try {
+    showToast(t('skillsComparing'), 'info');
+    const res = await nativeCall('compareSkillsWithPeer', { host, pin });
+    if (!res.success) {
+      showToast(res.error || t('toastSkillCompareFailed'), 'error');
       return;
     }
-    const applyRes = await nativeCall('applySkillsSyncWithPeer', { host, pin, resolutions: {} });
-    if (applyRes.success) {
-      showToast(t('skillsAutoMerged').replace('{pulled}', applyRes.pulled).replace('{pushed}', applyRes.pushed).replace('{same}', applyRes.same), 'success');
-      await loadSkills();
-    } else {
-      showToast(applyRes.error || t('toastSkillSyncFailed'), 'error');
-    }
-    return;
-  }
 
-  state.skillCompare = res;
-  state.activeConflictIdx = 0;
-  state.skillResolutions = {};
-  conflicts.forEach((c) => { state.skillResolutions[c.name] = ''; });
-  closeModal('lan-modal');
-  openSkillsCompareModal();
+    const pullCount = (res.auto_pull || []).length;
+    const pushCount = (res.auto_push || []).length;
+    const sameCount = (res.same || []).length;
+    const conflicts = res.conflicts || [];
+
+    if (conflicts.length === 0) {
+      if (pullCount === 0 && pushCount === 0) {
+        showToast(sameCount > 0 ? t('skillsAllSynced').replace('{n}', sameCount) : t('skillsNoneFound'), 'success');
+        return;
+      }
+      const applyRes = await nativeCall('applySkillsSyncWithPeer', { host, pin, resolutions: {} });
+      if (applyRes.success) {
+        showToast(t('skillsAutoMerged').replace('{pulled}', applyRes.pulled).replace('{pushed}', applyRes.pushed).replace('{same}', applyRes.same), 'success');
+        await loadSkills();
+      } else {
+        showToast(applyRes.error || t('toastSkillSyncFailed'), 'error');
+      }
+      return;
+    }
+
+    state.skillCompare = res;
+    state.activeConflictIdx = 0;
+    state.skillResolutions = {};
+    conflicts.forEach((c) => { state.skillResolutions[c.name] = ''; });
+    closeModal('lan-modal');
+    openSkillsCompareModal();
+  } catch (err) {
+    showToast(String((err && err.message) || err || t('toastSkillSyncFailed')), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ========================

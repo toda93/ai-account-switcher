@@ -439,6 +439,11 @@ body {
 
 /* Main View Tabs & Skills Table */
 .hidden { display: none !important; }
+#view-accounts, #view-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 .update-banner {
   display: flex;
   justify-content: space-between;

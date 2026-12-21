@@ -440,18 +440,30 @@
     });
 }
 
-- (void)sendResponseToWeb:(NSString *)callId data:(NSDictionary *)data {
+- (NSString *)safeJsonStringFromObject:(NSDictionary *)data {
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:data ?: @{} options:0 error:nil];
-    NSString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] ?: @"{}";
+    NSMutableString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding].mutableCopy ?: [@"{}" mutableCopy];
+    [jsonString replaceOccurrencesOfString:@"\u2028" withString:@"\\u2028" options:0 range:NSMakeRange(0, jsonString.length)];
+    [jsonString replaceOccurrencesOfString:@"\u2029" withString:@"\\u2029" options:0 range:NSMakeRange(0, jsonString.length)];
+    return jsonString;
+}
+
+- (void)sendResponseToWeb:(NSString *)callId data:(NSDictionary *)data {
+    NSString *jsonString = [self safeJsonStringFromObject:data];
     NSString *js = [NSString stringWithFormat:@"window.__onAntigravityResponse && window.__onAntigravityResponse('%@', %@);", callId, jsonString];
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self.webView evaluateJavaScript:js completionHandler:nil];
+        [self.webView evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+            if (error) {
+                NSLog(@"JS bridge eval error for %@: %@", callId, error);
+                NSString *fallback = [NSString stringWithFormat:@"window.__onAntigravityResponse && window.__onAntigravityResponse('%@', {\"success\":false,\"error\":\"JS bridge error\"});", callId];
+                [self.webView evaluateJavaScript:fallback completionHandler:nil];
+            }
+        }];
     });
 }
 
 - (void)emitEventToWeb:(NSString *)eventName data:(NSDictionary *)data {
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:data ?: @{} options:0 error:nil];
-    NSString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] ?: @"{}";
+    NSString *jsonString = [self safeJsonStringFromObject:data];
     NSString *js = [NSString stringWithFormat:@"window.__onAntigravityEvent && window.__onAntigravityEvent('%@', %@);", eventName, jsonString];
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.webView evaluateJavaScript:js completionHandler:nil];
