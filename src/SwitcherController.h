@@ -40,6 +40,7 @@ typedef void (^SwitcherEventBlock)(NSString *eventName, NSDictionary *data);
 - (void)stopCloudflareTunnel;
 - (NSDictionary *)syncFromLanPeer:(NSString *)host pin:(NSString *)pin;
 - (NSDictionary *)updateAppFromLanPeer:(NSString *)host pin:(NSString *)pin;
+- (NSDictionary *)checkGitHubUpdate;
 - (NSDictionary *)updateAppFromGitHub:(NSString *)repoSlug;
 
 // 2-Way Custom Skill Sync

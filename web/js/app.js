@@ -151,7 +151,50 @@ const I18N = {
     skillsColUpdated: 'Cập nhật',
     skillsOpenDir: '📂 Mở thư mục',
     skillsSync2Way: '⇄ Đồng bộ 2 chiều',
-    skillsNeedPeerSetup: 'Hãy nhập IP / Cloudflare URL và Mã PIN của máy kia để đồng bộ Skills.'
+    skillsNeedPeerSetup: 'Hãy nhập IP / Cloudflare URL và Mã PIN của máy kia để đồng bộ Skills.',
+    cfInitializingPlaceholder: 'Đang khởi tạo domain Cloudflare...',
+    peerHostPlaceholder: '192.168.1.100 hoặc https://...',
+    skillsExpandTitle: 'Mở rộng cửa sổ',
+    skillsRefreshTitle: 'Làm mới',
+    skillsOpenDirTitle: 'Mở thư mục Skills',
+    toastSmartSwitching: 'Đang chuyển tài khoản thông minh...',
+    toastSwitchedTo: 'Đã chuyển sang {email}',
+    toastNoEligibleAccount: 'Không tìm thấy tài khoản khả dụng.',
+    toastImported: 'Đã lưu phiên {email}',
+    toastImportFailed: 'Lấy phiên thất bại.',
+    toastSwitching: 'Đang chuyển tài khoản...',
+    toastSwitchFailed: 'Chuyển tài khoản thất bại.',
+    toastQuotaUpdated: 'Đã cập nhật quota.',
+    toastRefreshFailed: 'Làm mới quota thất bại.',
+    toastAllRefreshed: 'Đã làm mới toàn bộ tài khoản.',
+    toastSomeFailed: '{n} tài khoản lỗi.',
+    toastAccountRemoved: 'Đã xóa tài khoản.',
+    toastDeleteFailed: 'Xóa tài khoản thất bại.',
+    toastLaunched: 'Đã mở Antigravity.',
+    toastLaunchFailed: 'Mở Antigravity thất bại.',
+    toastSaveFailed: 'Lưu thất bại.',
+    toastSettingsSaved: 'Đã lưu cài đặt.',
+    toastLanEnabled: 'Đã bật chia sẻ mạng LAN.',
+    toastLanDisabled: 'Đã tắt chia sẻ mạng LAN.',
+    toastLanToggleFailed: 'Không thể bật/tắt chia sẻ mạng LAN.',
+    toastPinRegenerated: 'Đã tạo mã PIN mới.',
+    toastCopied: 'Đã copy {val}',
+    toastCfStarting: 'Đang khởi tạo Cloudflare Tunnel (2-5s)...',
+    toastCfReady: 'Tunnel sẵn sàng: {url}',
+    toastCfStarted: 'Đã bật Cloudflare Tunnel.',
+    toastCfStopped: 'Đã tắt Cloudflare Tunnel.',
+    toastCfToggleFailed: 'Không thể bật/tắt Cloudflare Tunnel.',
+    toastCfOpeningLogin: 'Đang mở đăng nhập Cloudflare trên trình duyệt...',
+    toastCfLoginSaved: 'Đã lưu đăng nhập Cloudflare (~/.cloudflared/cert.pem)!',
+    toastCfLoginFailed: 'Đăng nhập Cloudflare thất bại.',
+    toastSyncedAccounts: 'Đã đồng bộ {n} tài khoản!',
+    toastLanSyncFailed: 'Đồng bộ LAN thất bại.',
+    toastGitHubUpdateFailed: 'Cập nhật từ GitHub thất bại.',
+    toastSkillCompareFailed: 'So sánh Skills thất bại.',
+    toastSkillSyncFailed: 'Đồng bộ Skills thất bại.',
+    updateBannerText: '✨ Có bản mới v{v}',
+    viewReleaseNotes: 'Xem thay đổi',
+    updateNow: '⬇ Cập nhật'
   },
   en: {
     appTitle: 'Antigravity Switcher',
@@ -266,7 +309,50 @@ const I18N = {
     skillsColUpdated: 'Updated',
     skillsOpenDir: '📂 Open Folder',
     skillsSync2Way: '⇄ 2-Way Sync',
-    skillsNeedPeerSetup: 'Please enter the peer IP / Cloudflare URL and Sync PIN first.'
+    skillsNeedPeerSetup: 'Please enter the peer IP / Cloudflare URL and Sync PIN first.',
+    cfInitializingPlaceholder: 'Initializing Cloudflare domain...',
+    peerHostPlaceholder: '192.168.1.100 or https://...',
+    skillsExpandTitle: 'Expand Window',
+    skillsRefreshTitle: 'Refresh',
+    skillsOpenDirTitle: 'Open Skills Folder',
+    toastSmartSwitching: 'Smart switching...',
+    toastSwitchedTo: 'Switched to {email}',
+    toastNoEligibleAccount: 'No eligible account found.',
+    toastImported: 'Imported {email}',
+    toastImportFailed: 'Import failed.',
+    toastSwitching: 'Switching account...',
+    toastSwitchFailed: 'Switch failed.',
+    toastQuotaUpdated: 'Quota updated.',
+    toastRefreshFailed: 'Refresh failed.',
+    toastAllRefreshed: 'All accounts refreshed.',
+    toastSomeFailed: '{n} failed.',
+    toastAccountRemoved: 'Account removed.',
+    toastDeleteFailed: 'Delete failed.',
+    toastLaunched: 'Antigravity launched.',
+    toastLaunchFailed: 'Launch failed.',
+    toastSaveFailed: 'Save failed.',
+    toastSettingsSaved: 'Settings saved.',
+    toastLanEnabled: 'LAN Sharing enabled.',
+    toastLanDisabled: 'LAN Sharing disabled.',
+    toastLanToggleFailed: 'Failed to toggle LAN Sharing.',
+    toastPinRegenerated: 'Sync PIN regenerated.',
+    toastCopied: 'Copied {val}',
+    toastCfStarting: 'Starting Cloudflare Tunnel (2-5s)...',
+    toastCfReady: 'Tunnel ready: {url}',
+    toastCfStarted: 'Cloudflare Tunnel started.',
+    toastCfStopped: 'Cloudflare Tunnel stopped.',
+    toastCfToggleFailed: 'Failed to toggle Cloudflare Tunnel.',
+    toastCfOpeningLogin: 'Opening Cloudflare login in browser...',
+    toastCfLoginSaved: 'Cloudflare login saved (~/.cloudflared/cert.pem)!',
+    toastCfLoginFailed: 'Cloudflare login failed.',
+    toastSyncedAccounts: 'Synced {n} account(s)!',
+    toastLanSyncFailed: 'LAN Sync failed.',
+    toastGitHubUpdateFailed: 'GitHub update failed.',
+    toastSkillCompareFailed: 'Skill compare failed.',
+    toastSkillSyncFailed: 'Skill sync failed.',
+    updateBannerText: '✨ New version v{v} available',
+    viewReleaseNotes: "What's new",
+    updateNow: '⬇ Update'
   }
 };
 
@@ -285,7 +371,9 @@ let state = {
   skillResolutions: {},
   activeTab: 'accounts',
   skills: {},
-  viewingSkillName: null
+  viewingSkillName: null,
+  availableUpdate: null,
+  updateDismissed: false
 };
 
 function t(key) {
@@ -302,8 +390,19 @@ function applyLocale() {
   if (search) search.placeholder = t('searchPlaceholder');
   const skSearch = document.getElementById('skills-search-input');
   if (skSearch) skSearch.placeholder = t('skillsSearchPlaceholder');
+  const cfAddr = document.getElementById('cf-address');
+  if (cfAddr) cfAddr.placeholder = t('cfInitializingPlaceholder');
+  const peerHost = document.getElementById('lan-peer-host');
+  if (peerHost) peerHost.placeholder = t('peerHostPlaceholder');
+  const detachSkillsBtn = document.getElementById('btn-skills-detach');
+  if (detachSkillsBtn) detachSkillsBtn.title = t('skillsExpandTitle');
+  const refreshSkillsBtn = document.getElementById('btn-skills-refresh');
+  if (refreshSkillsBtn) refreshSkillsBtn.title = t('skillsRefreshTitle');
+  const openDirSkillsBtn = document.getElementById('btn-skills-open-dir');
+  if (openDirSkillsBtn) openDirSkillsBtn.title = t('skillsOpenDirTitle');
   const langBtn = document.getElementById('btn-lang-toggle');
   if (langBtn) langBtn.textContent = (state.locale === 'en') ? 'EN' : 'VI';
+  if (typeof renderUpdateBanner === 'function') renderUpdateBanner();
 }
 
 function showToast(msg, type = 'info') {
@@ -487,149 +586,45 @@ async function loadAccounts() {
 }
 
 async function smartSwitch() {
-  showToast('Smart switching...', 'info');
+  showToast(t('toastSmartSwitching'), 'info');
   const res = await nativeCall('smartSwitch');
   if (res.success) {
-    showToast(`Switched to ${res.account.email || 'best account'}`, 'success');
+    showToast(t('toastSwitchedTo').replace('{email}', res.account.email || 'best account'), 'success');
     await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
   } else {
-    showToast(res.error || 'No eligible account found', 'error');
+    showToast(res.error || t('toastNoEligibleAccount'), 'error');
   }
 }
 
 async function importSession() {
   const res = await nativeCall('importCurrentSession');
   if (res.success) {
-    showToast(`Imported ${res.account.email}`, 'success');
+    showToast(t('toastImported').replace('{email}', res.account.email), 'success');
     await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
   } else {
-    showToast(res.error || 'Import failed', 'error');
+    showToast(res.error || t('toastImportFailed'), 'error');
   }
 }
 
 async function switchAccount(accountId) {
-  showToast('Switching account...', 'info');
+  showToast(t('toastSwitching'), 'info');
   const res = await nativeCall('switchAccount', { accountId });
   if (res.success) {
-    showToast(`Switched to ${res.account.email || 'account'}`, 'success');
+    showToast(t('toastSwitchedTo').replace('{email}', res.account.email || 'account'), 'success');
     await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
   } else {
-    showToast(res.error || 'Switch failed', 'error');
+    showToast(res.error || t('toastSwitchFailed'), 'error');
   }
 }
 
 async function refreshAccount(accountId) {
   const res = await nativeCall('refreshAccount', { accountId });
   if (res.success) {
-    showToast('Quota updated', 'success');
+    showToast(t('toastQuotaUpdated'), 'success');
   } else {
-    showToast(res.error || 'Refresh failed', 'error');
+    showToast(res.error || t('toastRefreshFailed'), 'error');
   }
   await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
 }
 
 async function refreshAll() {
@@ -638,82 +633,30 @@ async function refreshAll() {
   const res = await nativeCall('refreshAllAccounts');
   btn.disabled = false;
   if (res.failed_count > 0) {
-    showToast(res.error_summary || `${res.failed_count} failed`, 'error');
+    showToast(res.error_summary || t('toastSomeFailed').replace('{n}', res.failed_count), 'error');
   } else {
-    showToast('All accounts refreshed', 'success');
+    showToast(t('toastAllRefreshed'), 'success');
   }
   await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
 }
 
 async function deleteAccount(accountId) {
   const res = await nativeCall('deleteAccount', { accountId });
   if (res.success) {
-    showToast('Account removed', 'success');
+    showToast(t('toastAccountRemoved'), 'success');
     await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
-    } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
   } else {
-    showToast(res.error || 'Delete failed', 'error');
+    showToast(res.error || t('toastDeleteFailed'), 'error');
   }
 }
 
 async function relaunchIde() {
   const res = await nativeCall('relaunchAntigravity');
   if (res.success) {
-    showToast('Antigravity launched', 'success');
+    showToast(t('toastLaunched'), 'success');
     setTimeout(loadAccounts, 1500);
   } else {
-    showToast(res.error || 'Launch failed', 'error');
+    showToast(res.error || t('toastLaunchFailed'), 'error');
   }
 }
 
@@ -799,6 +742,30 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadAccounts();
   await loadSkills();
 
+  document.getElementById('btn-banner-notes').addEventListener('click', () => {
+    if (state.availableUpdate && state.availableUpdate.release_url) {
+      nativeCall('openExternalUrl', { url: state.availableUpdate.release_url });
+    }
+  });
+  document.getElementById('btn-banner-install').addEventListener('click', async () => {
+    if (!state.availableUpdate) return;
+    const btn = document.getElementById('btn-banner-install');
+    btn.disabled = true;
+    showToast(t('updatingFromGitHub').replace('{v}', state.availableUpdate.latest_version || ''), 'info');
+    const res = await nativeCall('updateAppFromGitHub', { repo: state.availableUpdate.repo || '' });
+    btn.disabled = false;
+    if (!res.success) {
+      showToast(res.error || t('toastGitHubUpdateFailed'), 'error');
+    }
+  });
+  document.getElementById('btn-banner-dismiss').addEventListener('click', () => {
+    state.updateDismissed = true;
+    renderUpdateBanner();
+  });
+
+  setTimeout(checkForAppUpdate, 3000);
+  setInterval(checkForAppUpdate, 6 * 60 * 60 * 1000);
+
   document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
   document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
   document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
@@ -857,34 +824,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (res.success) {
       closeModal('edit-modal');
       await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
     } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
-    } else {
-      showToast(res.error || 'Save failed', 'error');
+      showToast(res.error || t('toastSaveFailed'), 'error');
     }
   });
 
@@ -910,8 +851,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.locale = res.ui_locale || 'vi';
       state.auto_switch_on_exhausted = res.auto_switch_on_exhausted !== false;
       closeModal('settings-modal');
-      showToast('Settings saved', 'success');
+      applyLocale();
       render();
+      renderSkillsTable();
+      showToast(t('toastSettingsSaved'), 'success');
     }
   });
 
@@ -925,10 +868,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await nativeCall('setLanSyncEnabled', { enabled: e.target.checked, port: 48721, regeneratePin: false });
     if (res.success) {
       updateLanModalFields(res);
-      showToast(res.enabled ? 'LAN Sharing enabled' : 'LAN Sharing disabled', 'success');
+      showToast(res.enabled ? t('toastLanEnabled') : t('toastLanDisabled'), 'success');
     } else {
       e.target.checked = !e.target.checked;
-      showToast(res.error || 'Failed to toggle LAN Sharing', 'error');
+      showToast(res.error || t('toastLanToggleFailed'), 'error');
     }
   });
 
@@ -937,7 +880,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await nativeCall('setLanSyncEnabled', { enabled, port: 48721, regeneratePin: true });
     if (res.success) {
       updateLanModalFields(res);
-      showToast('Sync PIN regenerated', 'success');
+      showToast(t('toastPinRegenerated'), 'success');
     }
   });
 
@@ -945,36 +888,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     const val = document.getElementById('lan-address').value;
     if (navigator.clipboard && val) {
       navigator.clipboard.writeText(val);
-      showToast(`Copied ${val}`, 'success');
+      showToast(t('toastCopied').replace('{val}', val), 'success');
     }
   });
 
   document.getElementById('cf-enabled').addEventListener('change', async (e) => {
     if (e.target.checked) {
-      showToast('Starting Cloudflare Tunnel (2-5s)...', 'info');
+      showToast(t('toastCfStarting'), 'info');
     }
     const res = await nativeCall('setCloudflareTunnelEnabled', { enabled: e.target.checked });
     if (res.success) {
       updateLanModalFields(res);
-      showToast(res.cf_enabled ? (res.cf_url ? `Tunnel ready: ${res.cf_url}` : 'Cloudflare Tunnel started') : 'Cloudflare Tunnel stopped', 'success');
+      showToast(res.cf_enabled ? (res.cf_url ? t('toastCfReady').replace('{url}', res.cf_url) : t('toastCfStarted')) : t('toastCfStopped'), 'success');
     } else {
       e.target.checked = !e.target.checked;
-      showToast(res.error || 'Failed to toggle Cloudflare Tunnel', 'error');
+      showToast(res.error || t('toastCfToggleFailed'), 'error');
     }
   });
 
   document.getElementById('btn-cf-login').addEventListener('click', async () => {
     const btn = document.getElementById('btn-cf-login');
     btn.disabled = true;
-    showToast('Opening Cloudflare login in browser...', 'info');
+    showToast(t('toastCfOpeningLogin'), 'info');
     const res = await nativeCall('loginCloudflare');
     btn.disabled = false;
     if (res.success) {
-      showToast('Cloudflare login saved (~/.cloudflared/cert.pem)!', 'success');
+      showToast(t('toastCfLoginSaved'), 'success');
       const status = await nativeCall('getLanSyncStatus');
       if (status.success) updateLanModalFields(status);
     } else {
-      showToast(res.error || 'Cloudflare login failed', 'error');
+      showToast(res.error || t('toastCfLoginFailed'), 'error');
     }
   });
 
@@ -982,7 +925,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const val = document.getElementById('cf-address').value;
     if (navigator.clipboard && val) {
       navigator.clipboard.writeText(val);
-      showToast(`Copied ${val}`, 'success');
+      showToast(t('toastCopied').replace('{val}', val), 'success');
     }
   });
 
@@ -994,37 +937,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await nativeCall('syncFromLanPeer', { host, pin });
     btn.disabled = false;
     if (res.success) {
-      showToast(`Synced ${res.synced_count} account(s)!`, 'success');
+      showToast(t('toastSyncedAccounts').replace('{n}', res.synced_count), 'success');
       closeModal('lan-modal');
       await loadAccounts();
-  await loadSkills();
-
-  document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
-  document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
-  document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
-  document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
-  document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
-  document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
-    if (!sk || !sk.files) return;
-    document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
-  });
-  document.getElementById('btn-skills-tab-sync').addEventListener('click', async () => {
-    const st = await nativeCall('getLanSyncStatus');
-    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
-    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
-    if (host && pin) {
-      document.getElementById('lan-peer-host').value = host;
-      document.getElementById('lan-peer-pin').value = pin;
-      await runTwoWaySkillSync(host, pin, document.getElementById('btn-skills-tab-sync'));
     } else {
-      await openLanSyncModal();
-      showToast(t('skillsNeedPeerSetup'), 'info');
-    }
-  });
-    } else {
-      showToast(res.error || 'LAN Sync failed', 'error');
+      showToast(res.error || t('toastLanSyncFailed'), 'error');
     }
   });
 
@@ -1040,7 +957,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else if (res.success) {
       showToast(t('updatingFromGitHub').replace('{v}', res.latest_version || ''), 'success');
     } else {
-      showToast(res.error || 'GitHub update failed', 'error');
+      showToast(res.error || t('toastGitHubUpdateFailed'), 'error');
     }
   });
 
@@ -1135,7 +1052,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       showToast(t('skillsSyncDone').replace('{pulled}', res.pulled).replace('{pushed}', res.pushed).replace('{resolved}', res.resolved).replace('{skipped}', res.skipped), 'success');
       await loadSkills();
     } else {
-      showToast(res.error || 'Skill sync apply failed', 'error');
+      showToast(res.error || t('toastSkillSyncFailed'), 'error');
     }
   });
 
@@ -1149,6 +1066,29 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ========================
 // Skills Table & Viewer UI
 // ========================
+
+function renderUpdateBanner() {
+  const banner = document.getElementById('update-banner');
+  const txt = document.getElementById('update-banner-text');
+  if (!banner || !txt) return;
+  if (state.availableUpdate && state.availableUpdate.has_update && !state.updateDismissed) {
+    txt.textContent = t('updateBannerText').replace('{v}', state.availableUpdate.latest_version || '');
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+async function checkForAppUpdate() {
+  try {
+    const res = await nativeCall('checkGitHubUpdate');
+    if (res && res.success && res.has_update) {
+      state.availableUpdate = res;
+      state.updateDismissed = false;
+      renderUpdateBanner();
+    }
+  } catch (e) {}
+}
 
 function switchMainTab(tab) {
   state.activeTab = tab === 'skills' ? 'skills' : 'accounts';
@@ -1267,7 +1207,7 @@ async function runTwoWaySkillSync(host, pin, btn) {
   const res = await nativeCall('compareSkillsWithPeer', { host, pin });
   if (btn) btn.disabled = false;
   if (!res.success) {
-    showToast(res.error || 'Skill compare failed', 'error');
+    showToast(res.error || t('toastSkillCompareFailed'), 'error');
     return;
   }
 
@@ -1286,7 +1226,7 @@ async function runTwoWaySkillSync(host, pin, btn) {
       showToast(t('skillsAutoMerged').replace('{pulled}', applyRes.pulled).replace('{pushed}', applyRes.pushed).replace('{same}', applyRes.same), 'success');
       await loadSkills();
     } else {
-      showToast(applyRes.error || 'Skill sync failed', 'error');
+      showToast(applyRes.error || t('toastSkillSyncFailed'), 'error');
     }
     return;
   }

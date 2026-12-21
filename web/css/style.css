@@ -439,6 +439,28 @@ body {
 
 /* Main View Tabs & Skills Table */
 .hidden { display: none !important; }
+.update-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.12);
+  font-size: 12px;
+}
+.update-banner-text {
+  font-weight: 600;
+  color: var(--text);
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .main-tabs {
   display: flex;
   gap: 6px;

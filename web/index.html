@@ -31,6 +31,16 @@
 
     <!-- Main Content -->
     <main class="main-content">
+      <!-- GitHub Update Notification Banner -->
+      <div class="update-banner hidden" id="update-banner">
+        <span class="update-banner-text" id="update-banner-text">✨ Có bản mới</span>
+        <div class="update-banner-actions">
+          <button class="btn btn-secondary btn-sm" id="btn-banner-notes" data-i18n="viewReleaseNotes">Xem thay đổi</button>
+          <button class="btn btn-primary btn-sm" id="btn-banner-install" data-i18n="updateNow">⬇ Cập nhật</button>
+          <button class="icon-btn" id="btn-banner-dismiss" title="Dismiss" style="width:24px;height:24px;font-size:11px;">✕</button>
+        </div>
+      </div>
+
       <!-- Main View Tabs -->
       <div class="main-tabs">
         <button class="main-tab active" id="tab-accounts" data-tab="accounts">

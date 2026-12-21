@@ -35,6 +35,15 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
 @implementation SwitcherController
 
+- (BOOL)isEnglishLocale {
+    NSDictionary *s = [self loadSettingsDict];
+    return [s[@"ui_locale"] isEqualToString:@"en"];
+}
+
+- (NSString *)locVi:(NSString *)vi en:(NSString *)en {
+    return [self isEnglishLocale] ? en : vi;
+}
+
 + (instancetype)sharedController {
     static SwitcherController *shared = nil;
     static dispatch_once_t onceToken;
@@ -739,7 +748,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 - (NSDictionary *)relaunchAntigravity {
     NSString *target = @"/Applications/Antigravity.app";
     if (![[NSFileManager defaultManager] fileExistsAtPath:target]) {
-        return @{@"success": @NO, @"error": @"Antigravity.app not found in /Applications."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy Antigravity.app trong /Applications." en:@"Antigravity.app not found in /Applications."]};
     }
 
     NSTask *task = [[NSTask alloc] init];
@@ -757,7 +766,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         [task waitUntilExit];
         return @{@"success": @(task.terminationStatus == 0)};
     } @catch (NSException *e) {
-        return @{@"success": @NO, @"error": e.reason ?: @"Failed to launch Antigravity"};
+        return @{@"success": @NO, @"error": e.reason ?: [self locVi:@"Không thể mở Antigravity." en:@"Failed to launch Antigravity."]};
     }
 }
 
@@ -822,7 +831,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         }
     }
 
-    if (outError) *outError = @"Phiên của tài khoản này đang chờ Antigravity làm mới (chỉ làm mới được tài khoản đang mở).";
+    if (outError) *outError = [self locVi:@"Phiên của tài khoản này đang chờ Antigravity làm mới (chỉ làm mới được tài khoản đang mở)." en:@"This account's session is waiting for Antigravity to refresh (only the active account can refresh)."];
     return nil;
 }
 
@@ -838,7 +847,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     if ([email isKindOfClass:[NSString class]] && email.length > 0) {
         return [email stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
-    if (outError) *outError = httpErr ?: @"Could not fetch user email from Google.";
+    if (outError) *outError = httpErr ?: [self locVi:@"Không lấy được email tài khoản từ Google." en:@"Could not fetch user email from Google."];
     return nil;
 }
 
@@ -1131,7 +1140,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     BOOL gotQuota = (quotaRows.count > 0);
     return @{
         @"success": @(gotQuota),
-        @"error": gotQuota ? @"" : (catalogErr ?: summaryErr ?: assistErr ?: @"Empty quota response from Google"),
+        @"error": gotQuota ? @"" : (catalogErr ?: summaryErr ?: assistErr ?: [self locVi:@"Google trả về dữ liệu quota rỗng." en:@"Empty quota response from Google"]),
         @"tier": tier ?: [NSNull null],
         @"quota": quotaRows
     };
@@ -1331,7 +1340,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
     NSString *targetId = rec[@"recommended_account_id"];
     if (!targetId.length) {
-        return @{@"success": @NO, @"error": @"No account with available quota found."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản nào còn quota khả dụng." en:@"No account with available quota found."]};
     }
     return [self switchToAccount:targetId];
 }
@@ -1395,7 +1404,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 - (NSDictionary *)importCurrentSession {
     NSDictionary *live = [self readLiveAntigravitySession];
     if (!live || !live[@"refresh_token"]) {
-        return @{@"success": @NO, @"error": @"No active Antigravity session found in Keychain or IDE database."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên đăng nhập Antigravity đang hoạt động trong Keychain hoặc database." en:@"No active Antigravity session found in Keychain or IDE database."]};
     }
 
     NSString *refreshToken = live[@"refresh_token"];
@@ -1481,7 +1490,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
     NSString *refreshToken = savedSession[@"refresh_token"];
     if (!refreshToken.length) {
-        return @{@"success": @NO, @"error": @"Refresh token not found in Keychain."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy Refresh token trong Keychain." en:@"Refresh token not found in Keychain."]};
     }
 
     NSString *err = nil;
@@ -1503,11 +1512,11 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             NSMutableArray *accounts = store[@"accounts"];
             for (NSUInteger i = 0; i < accounts.count; i++) {
                 if ([accounts[i][@"id"] isEqualToString:accountId]) {
-                    return @{@"success": @NO, @"error": err ?: @"Không làm mới được quota", @"account": accounts[i]};
+                    return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."], @"account": accounts[i]};
                 }
             }
         }
-        return @{@"success": @NO, @"error": err ?: @"Không làm mới được quota"};
+        return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."]};
     }
 
     NSDictionary *snap = [self fetchQuotaSnapshot:accessToken];
@@ -1528,7 +1537,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                     if ([snap[@"tier"] isKindOfClass:[NSString class]] && [snap[@"tier"] length] > 0) {
                         mut[@"tier"] = snap[@"tier"];
                     }
-                    mut[@"last_error"] = [NSString stringWithFormat:@"Could not fetch quota from Google (%@).", snap[@"error"] ?: @"unknown"];
+                    mut[@"last_error"] = [NSString stringWithFormat:[self locVi:@"Không lấy được quota từ Google (%@)." en:@"Could not fetch quota from Google (%@)."], snap[@"error"] ?: @"unknown"];
                 }
                 accounts[i] = mut;
                 [self saveAccountsStoreLocked:store];
@@ -1536,7 +1545,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             }
         }
     }
-    return @{@"success": @NO, @"error": @"Account not found."};
+    return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản." en:@"Account not found."]};
 }
 
 - (NSDictionary *)refreshAllAccounts {
@@ -1629,7 +1638,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
     NSString *refreshToken = savedSession[@"refresh_token"];
     if (!refreshToken.length) {
-        return @{@"success": @NO, @"error": @"Refresh token not found in Keychain."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy Refresh token trong Keychain." en:@"Refresh token not found in Keychain."]};
     }
 
     NSString *accessToken = savedSession[@"access_token"] ?: @"";
@@ -1661,7 +1670,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     BOOL wasRunning = [self isAntigravityRunning];
     if (wasRunning) {
         if (![self quitAntigravityIfRunning]) {
-            return @{@"success": @NO, @"error": @"Could not quit Antigravity. Please close it manually and retry."};
+            return @{@"success": @NO, @"error": [self locVi:@"Không thể thoát Antigravity. Hãy đóng thủ công rồi thử lại." en:@"Could not quit Antigravity. Please close it manually and retry."]};
         }
     }
 
@@ -1674,7 +1683,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     BOOL okUnified = [self writeKeychainItemWithService:@"gemini" account:@"antigravity-unified" secret:unifiedKc];
     BOOL okLegacy = [self writeKeychainItemWithService:kAntigravityKeychainService account:kAntigravityKeychainAccount secret:legacyKc];
     if (!okUnified && !okLegacy) {
-        return @{@"success": @NO, @"error": @"Failed to write Antigravity session to macOS Keychain."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không thể ghi session Antigravity vào macOS Keychain." en:@"Failed to write Antigravity session to macOS Keychain."]};
     }
 
     // 2. Write Jetski standalone files (unified + legacy) and unified session marker
@@ -1737,7 +1746,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         for (NSUInteger i = 0; i < accounts.count; i++) {
             if ([accounts[i][@"id"] isEqualToString:accountId]) {
                 if ([accounts[i][@"protected"] boolValue]) {
-                    return @{@"success": @NO, @"error": @"Account is protected. Unprotect it before deleting."};
+                    return @{@"success": @NO, @"error": [self locVi:@"Tài khoản đang được bảo vệ. Hãy bỏ bảo vệ trước khi xóa." en:@"Account is protected. Unprotect it before deleting."]};
                 }
                 [accounts removeObjectAtIndex:i];
                 if ([store[@"current_account_id"] isEqualToString:accountId]) {
@@ -1749,7 +1758,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             }
         }
     }
-    return @{@"success": @NO, @"error": @"Account not found."};
+    return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản." en:@"Account not found."]};
 }
 
 - (NSDictionary *)updateAccountMeta:(NSString *)accountId label:(NSString *)label isProtected:(BOOL)isProtected priority:(NSInteger)priority tierOverride:(NSString *)tierOverride {
@@ -1779,7 +1788,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             }
         }
     }
-    return @{@"success": @NO, @"error": @"Account not found."};
+    return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản." en:@"Account not found."]};
 }
 
 #pragma mark - Settings & Launch at Login
@@ -1907,7 +1916,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             return @{@"success": @YES};
         }
     }
-    return @{@"success": @NO, @"error": @"URL not allowed."};
+    return @{@"success": @NO, @"error": [self locVi:@"URL không được phép." en:@"URL not allowed."]};
 }
 
 - (NSDictionary *)openAppSupportFolder {
@@ -1979,7 +1988,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 - (NSDictionary *)loginCloudflare {
     NSString *bin = [self findCloudflaredBinary];
     if (!bin) {
-        return @{@"success": @NO, @"error": @"cloudflared not found. Install via: brew install cloudflared"};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy cloudflared. Cài bằng lệnh: brew install cloudflared" en:@"cloudflared not found. Install via: brew install cloudflared"]};
     }
     NSTask *task = [[NSTask alloc] init];
     task.launchPath = bin;
@@ -1998,9 +2007,9 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             return @{@"success": @YES, @"cf_logged_in": @YES};
         }
         if (task.isRunning) [task terminate];
-        return @{@"success": @NO, @"error": @"Cloudflare login timed out or was cancelled."};
+        return @{@"success": @NO, @"error": [self locVi:@"Đăng nhập Cloudflare quá thời gian hoặc đã bị hủy." en:@"Cloudflare login timed out or was cancelled."]};
     } @catch (NSException *e) {
-        return @{@"success": @NO, @"error": e.reason ?: @"Failed to start Cloudflare login."};
+        return @{@"success": @NO, @"error": e.reason ?: [self locVi:@"Không thể bắt đầu đăng nhập Cloudflare." en:@"Failed to start Cloudflare login."]};
     }
 }
 
@@ -2049,7 +2058,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
     NSString *bin = [self findCloudflaredBinary];
     if (!bin) {
-        return @{@"success": @NO, @"error": @"cloudflared not found. Install via: brew install cloudflared"};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy cloudflared. Cài bằng lệnh: brew install cloudflared" en:@"cloudflared not found. Install via: brew install cloudflared"]};
     }
 
     // Ensure local sync server is running on port 48721
@@ -2134,11 +2143,11 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         }
         if (!task.isRunning && !self.cfTunnelUrl.length) {
             self.cfTunnelRunning = NO;
-            return @{@"success": @NO, @"error": @"cloudflared exited before creating tunnel URL."};
+            return @{@"success": @NO, @"error": [self locVi:@"cloudflared đã thoát trước khi tạo được tunnel URL." en:@"cloudflared exited before creating tunnel URL."]};
         }
         return [self getLanSyncStatus];
     } @catch (NSException *e) {
-        return @{@"success": @NO, @"error": e.reason ?: @"Failed to start cloudflared"};
+        return @{@"success": @NO, @"error": e.reason ?: [self locVi:@"Không thể khởi chạy cloudflared." en:@"Failed to start cloudflared."]};
     }
 }
 
@@ -2171,7 +2180,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
-        return @{@"success": @NO, @"error": @"Failed to create LAN sync socket."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không thể tạo socket LAN sync." en:@"Failed to create LAN sync socket."]};
     }
     int yes = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
@@ -2184,7 +2193,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
     if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(sock, 8) < 0) {
         close(sock);
-        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"Port %ld is already in use.", (long)self.lanSyncPort]};
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:[self locVi:@"Cổng %ld đang được sử dụng." en:@"Port %ld is already in use."], (long)self.lanSyncPort]};
     }
 
     self.lanSyncSocket = sock;
@@ -2441,15 +2450,15 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!trimmedHost.length) {
-        return @{@"success": @NO, @"error": @"Please enter the source machine IP or Cloudflare URL."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập IP máy nguồn hoặc Cloudflare URL." en:@"Please enter the source machine IP or Cloudflare URL."]};
     }
     if (!trimmedPin.length) {
-        return @{@"success": @NO, @"error": @"Please enter the 6-digit Sync PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập mã PIN 6 chữ số." en:@"Please enter the 6-digit Sync PIN."]};
     }
 
     NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/sync"];
     if (!url) {
-        return @{@"success": @NO, @"error": @"Invalid IP or URL format."};
+        return @{@"success": @NO, @"error": [self locVi:@"Định dạng IP hoặc URL không hợp lệ." en:@"Invalid IP or URL format."]};
     }
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
@@ -2460,15 +2469,15 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *httpErr = nil;
     NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
     if (!resp) {
-        return @{@"success": @NO, @"error": httpErr ?: @"Could not connect to peer."};
+        return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không kết nối được tới máy kia." en:@"Could not connect to peer."]};
     }
     NSInteger status = [resp[@"status"] integerValue];
     NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
     if (status == 401) {
-        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Mã PIN đồng bộ không đúng." en:@"Invalid Sync PIN."]};
     }
     if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
-        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Sync failed (HTTP %ld)", (long)status]};
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"Đồng bộ thất bại (HTTP %ld)." en:@"Sync failed (HTTP %ld)."], (long)status]};
     }
 
     NSArray *incoming = [json[@"accounts"] isKindOfClass:[NSArray class]] ? json[@"accounts"] : @[];
@@ -2523,7 +2532,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
 - (NSDictionary *)installAndRelaunchFromZipData:(NSData *)zipData {
     if (!zipData || zipData.length < 1024) {
-        return @{@"success": @NO, @"error": @"Downloaded archive is invalid or too small."};
+        return @{@"success": @NO, @"error": [self locVi:@"File tải về bị lỗi hoặc quá nhỏ." en:@"Downloaded archive is invalid or too small."]};
     }
 
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -2543,7 +2552,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     if (unzip.terminationStatus != 0) {
         [fm removeItemAtPath:zipPath error:nil];
         [fm removeItemAtPath:extractDir error:nil];
-        return @{@"success": @NO, @"error": @"Failed to extract app bundle."};
+        return @{@"success": @NO, @"error": [self locVi:@"Giải nén bản cập nhật thất bại." en:@"Failed to extract app bundle."]};
     }
 
     NSString *extractedApp = [extractDir stringByAppendingPathComponent:@"AntigravitySwitcher.app"];
@@ -2561,7 +2570,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     if (![fm fileExistsAtPath:extractedApp]) {
         [fm removeItemAtPath:zipPath error:nil];
         [fm removeItemAtPath:extractDir error:nil];
-        return @{@"success": @NO, @"error": @"AntigravitySwitcher.app not found in downloaded archive."};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy AntigravitySwitcher.app trong file tải về." en:@"AntigravitySwitcher.app not found in downloaded archive."]};
     }
 
     NSString *destApp = @"/Applications/AntigravitySwitcher.app";
@@ -2570,7 +2579,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     if (![fm copyItemAtPath:extractedApp toPath:destApp error:&cpErr]) {
         [fm removeItemAtPath:zipPath error:nil];
         [fm removeItemAtPath:extractDir error:nil];
-        return @{@"success": @NO, @"error": cpErr.localizedDescription ?: @"Failed to install to /Applications."};
+        return @{@"success": @NO, @"error": cpErr.localizedDescription ?: [self locVi:@"Không thể cài đặt vào /Applications." en:@"Failed to install to /Applications."]};
     }
 
     NSTask *xattr = [[NSTask alloc] init];
@@ -2595,6 +2604,59 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     return @{@"success": @YES};
 }
 
+- (NSDictionary *)checkGitHubUpdate {
+    NSDictionary *settings = [self loadSettingsDict];
+    NSString *slug = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"] ?: @""];
+    if (!slug.length) slug = @"toda93/antigravity-switcher";
+    NSArray<NSString *> *parts = [slug componentsSeparatedByString:@"/"];
+    if (parts.count != 2 || !parts[0].length || !parts[1].length) {
+        return @{@"success": @NO};
+    }
+
+    NSString *apiUrlStr = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", slug];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:apiUrlStr]];
+    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"AntigravitySwitcher" forHTTPHeaderField:@"User-Agent"];
+    req.timeoutInterval = 15.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp || [resp[@"status"] integerValue] != 200) {
+        return @{@"success": @NO};
+    }
+
+    NSDictionary *release = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    if (!release) return @{@"success": @NO};
+
+    NSString *tagName = [release[@"tag_name"] isKindOfClass:[NSString class]] ? release[@"tag_name"] : @"";
+    NSString *latestVer = tagName;
+    if ([latestVer hasPrefix:@"v"] || [latestVer hasPrefix:@"V"]) {
+        latestVer = [latestVer substringFromIndex:1];
+    }
+    NSString *currentVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
+    BOOL hasUpdate = (latestVer.length > 0 && [currentVer compare:latestVer options:NSNumericSearch] == NSOrderedAscending);
+
+    BOOL hasZip = NO;
+    NSArray *assets = [release[@"assets"] isKindOfClass:[NSArray class]] ? release[@"assets"] : @[];
+    for (NSDictionary *a in assets) {
+        NSString *name = [a[@"name"] isKindOfClass:[NSString class]] ? [a[@"name"] lowercaseString] : @"";
+        if ([name hasSuffix:@".zip"]) {
+            hasZip = YES;
+            break;
+        }
+    }
+
+    NSString *htmlUrl = [release[@"html_url"] isKindOfClass:[NSString class]] ? release[@"html_url"] : @"";
+    return @{
+        @"success": @YES,
+        @"has_update": @(hasUpdate && hasZip),
+        @"current_version": currentVer,
+        @"latest_version": latestVer,
+        @"release_url": htmlUrl,
+        @"repo": slug
+    };
+}
+
 - (NSDictionary *)updateAppFromGitHub:(NSString *)repoSlug {
     NSMutableDictionary *settings = [self loadSettingsDict];
     NSString *slug = [self normalizeGitHubRepoSlug:repoSlug];
@@ -2606,7 +2668,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
     NSArray<NSString *> *parts = [slug componentsSeparatedByString:@"/"];
     if (parts.count != 2 || !parts[0].length || !parts[1].length || [slug rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
-        return @{@"success": @NO, @"error": @"Vui lòng nhập GitHub repo dạng owner/repo (ví dụ: username/AntigravitySwitcher) trong Cài đặt."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập GitHub repo dạng owner/repo (ví dụ: toda93/antigravity-switcher) trong Cài đặt." en:@"Please enter a GitHub repo in owner/repo format (e.g. toda93/antigravity-switcher) in Settings."]};
     }
 
     settings[@"github_update_repo"] = slug;
@@ -2623,14 +2685,14 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *httpErr = nil;
     NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
     if (!resp) {
-        return @{@"success": @NO, @"error": httpErr ?: @"Không kết nối được tới GitHub."};
+        return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không kết nối được tới GitHub." en:@"Could not connect to GitHub."]};
     }
     NSInteger status = [resp[@"status"] integerValue];
     if (status == 404) {
-        return @{@"success": @NO, @"error": @"Chưa có GitHub Release nào trên repo này. Hãy tạo Release và đính kèm AntigravitySwitcher.zip (chạy make release)."};
+        return @{@"success": @NO, @"error": [self locVi:@"Chưa có GitHub Release nào trên repo này. Hãy tạo Release và đính kèm AntigravitySwitcher.zip (chạy make release)." en:@"No GitHub Release found for this repository. Create a Release and attach AntigravitySwitcher.zip (run make release)."]};
     }
     if (status < 200 || status >= 300) {
-        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"GitHub API lỗi (HTTP %ld).", (long)status]};
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:[self locVi:@"GitHub API lỗi (HTTP %ld)." en:@"GitHub API error (HTTP %ld)."], (long)status]};
     }
 
     NSDictionary *release = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
@@ -2670,7 +2732,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
     NSString *downloadUrlStr = zipAsset[@"browser_download_url"];
     if (![downloadUrlStr isKindOfClass:[NSString class]] || !downloadUrlStr.length) {
-        return @{@"success": @NO, @"error": @"Release chưa có file AntigravitySwitcher.zip. Hãy chạy make release và upload file zip lên GitHub Release."};
+        return @{@"success": @NO, @"error": [self locVi:@"Release chưa có file AntigravitySwitcher.zip. Hãy chạy make release và upload file zip lên GitHub Release." en:@"Release is missing AntigravitySwitcher.zip. Run make release and upload the zip asset to GitHub Release."]};
     }
 
     NSURL *dlUrl = [NSURL URLWithString:downloadUrlStr];
@@ -2694,7 +2756,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     [session invalidateAndCancel];
 
     if (dlErr || dlStatus < 200 || dlStatus >= 300 || zipData.length < 1024) {
-        return @{@"success": @NO, @"error": dlErr.localizedDescription ?: [NSString stringWithFormat:@"Tải bản cập nhật thất bại (HTTP %ld).", (long)dlStatus]};
+        return @{@"success": @NO, @"error": dlErr.localizedDescription ?: [NSString stringWithFormat:[self locVi:@"Tải bản cập nhật thất bại (HTTP %ld)." en:@"Update download failed (HTTP %ld)."], (long)dlStatus]};
     }
 
     NSDictionary *installRes = [self installAndRelaunchFromZipData:zipData];
@@ -2708,11 +2770,11 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!trimmedHost.length || !trimmedPin.length) {
-        return @{@"success": @NO, @"error": @"Please enter Machine 1 IP and PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập IP và mã PIN của Máy 1." en:@"Please enter Machine 1 IP and PIN."]};
     }
 
     NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/app-bundle"];
-    if (!url) return @{@"success": @NO, @"error": @"Invalid host."};
+    if (!url) return @{@"success": @NO, @"error": [self locVi:@"Địa chỉ máy chủ không hợp lệ." en:@"Invalid host."]};
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"GET";
@@ -2735,13 +2797,13 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     [session invalidateAndCancel];
 
     if (reqErr || status == 0) {
-        return @{@"success": @NO, @"error": reqErr.localizedDescription ?: @"Connection failed."};
+        return @{@"success": @NO, @"error": reqErr.localizedDescription ?: [self locVi:@"Kết nối thất bại." en:@"Connection failed."]};
     }
     if (status == 401) {
-        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Mã PIN đồng bộ không đúng." en:@"Invalid Sync PIN."]};
     }
     if (status < 200 || status >= 300 || zipData.length < 1024) {
-        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"Download failed (HTTP %ld)", (long)status]};
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:[self locVi:@"Tải thất bại (HTTP %ld)." en:@"Download failed (HTTP %ld)."], (long)status]};
     }
 
     // Remember peer
@@ -3000,15 +3062,15 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!trimmedHost.length) {
-        return @{@"success": @NO, @"error": @"Please enter the source machine IP or Cloudflare URL."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập IP máy nguồn hoặc Cloudflare URL." en:@"Please enter the source machine IP or Cloudflare URL."]};
     }
     if (!trimmedPin.length) {
-        return @{@"success": @NO, @"error": @"Please enter the 6-digit Sync PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập mã PIN 6 chữ số." en:@"Please enter the 6-digit Sync PIN."]};
     }
 
     NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/skills"];
     if (!url) {
-        return @{@"success": @NO, @"error": @"Invalid IP or URL format."};
+        return @{@"success": @NO, @"error": [self locVi:@"Định dạng IP hoặc URL không hợp lệ." en:@"Invalid IP or URL format."]};
     }
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
@@ -3019,18 +3081,18 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSString *httpErr = nil;
     NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
     if (!resp) {
-        return @{@"success": @NO, @"error": httpErr ?: @"Could not connect to peer."};
+        return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không kết nối được tới máy kia." en:@"Could not connect to peer."]};
     }
     NSInteger status = [resp[@"status"] integerValue];
     NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
     if (status == 401) {
-        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+        return @{@"success": @NO, @"error": [self locVi:@"Mã PIN đồng bộ không đúng." en:@"Invalid Sync PIN."]};
     }
     if (status == 404) {
-        return @{@"success": @NO, @"error": @"Máy kia chưa cập nhật bản hỗ trợ Skill Sync. Hãy bấm ⬇ Cập nhật App trên máy kia."};
+        return @{@"success": @NO, @"error": [self locVi:@"Máy kia chưa cập nhật bản hỗ trợ Skill Sync. Hãy cập nhật app trên máy kia." en:@"The peer machine is running an older version without Skill Sync support. Please update the app on the peer machine."]};
     }
     if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
-        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Skill compare failed (HTTP %ld)", (long)status]};
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"So sánh skill thất bại (HTTP %ld)." en:@"Skill compare failed (HTTP %ld)."], (long)status]};
     }
 
     // Remember peer host & PIN
@@ -3192,7 +3254,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
     if (toPushRemote.count > 0 || toMarkRemoteSame.count > 0) {
         NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/skills/apply"];
-        if (!url) return @{@"success": @NO, @"error": @"Invalid host."};
+        if (!url) return @{@"success": @NO, @"error": [self locVi:@"Địa chỉ máy chủ không hợp lệ." en:@"Invalid host."]};
         NSDictionary *payload = @{
             @"skills": toPushRemote,
             @"mark_same": toMarkRemoteSame
@@ -3208,12 +3270,12 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         NSString *httpErr = nil;
         NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
         if (!resp) {
-            return @{@"success": @NO, @"error": httpErr ?: @"Failed to push skills to peer."};
+            return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không thể gửi skills sang máy kia." en:@"Failed to push skills to peer."]};
         }
         NSInteger status = [resp[@"status"] integerValue];
         NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
         if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
-            return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Remote apply failed (HTTP %ld)", (long)status]};
+            return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"Áp dụng skill từ xa thất bại (HTTP %ld)." en:@"Remote apply failed (HTTP %ld)."], (long)status]};
         }
     }
 

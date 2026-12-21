@@ -421,6 +421,8 @@
             result = [ctrl syncFromLanPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @""];
         } else if ([action isEqualToString:@"updateAppFromLanPeer"]) {
             result = [ctrl updateAppFromLanPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @""];
+        } else if ([action isEqualToString:@"checkGitHubUpdate"]) {
+            result = [ctrl checkGitHubUpdate];
         } else if ([action isEqualToString:@"updateAppFromGitHub"]) {
             result = [ctrl updateAppFromGitHub:body[@"repo"] ?: @""];
         } else if ([action isEqualToString:@"listLocalSkills"]) {
