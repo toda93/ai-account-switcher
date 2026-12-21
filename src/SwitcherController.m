@@ -1449,6 +1449,168 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
 }
 
+- (NSString *)localMachineDisplayName {
+    NSString *name = [NSProcessInfo processInfo].hostName ?: @"Mac";
+    if ([[name lowercaseString] hasSuffix:@".local"]) {
+        name = [name substringToIndex:name.length - 6];
+    }
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return name.length > 0 ? name : @"Mac";
+}
+
+- (NSString *)accountNewestTimestamp:(NSDictionary *)acc {
+    NSString *best = @"";
+    for (NSString *k in @[@"updated_at", @"quota_refreshed_at", @"last_used_at", @"created_at"]) {
+        NSString *v = [acc[k] isKindOfClass:[NSString class]] ? acc[k] : @"";
+        if (v.length > 0 && [v compare:best] == NSOrderedDescending) {
+            best = v;
+        }
+    }
+    return best;
+}
+
+- (NSDictionary *)mergeTwoWayAccountsLocked:(NSMutableDictionary *)store
+                            incomingEntries:(NSArray *)incoming
+                            incomingDeleted:(NSDictionary *)inDeleted
+                              remoteMachine:(NSString *)remoteMachine {
+    NSString *localMachine = [self localMachineDisplayName];
+    NSString *peerLabel = remoteMachine.length > 0 ? remoteMachine : @"Peer Mac";
+
+    // Merge deletion tombstones (newest ISO8601 wins)
+    NSMutableDictionary *mergedDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]
+        ? [store[@"deleted_accounts"] mutableCopy]
+        : [NSMutableDictionary dictionary];
+    if ([inDeleted isKindOfClass:[NSDictionary class]]) {
+        for (NSString *key in inDeleted.allKeys) {
+            NSString *em = [key lowercaseString];
+            NSString *ts = [inDeleted[key] isKindOfClass:[NSString class]] ? inDeleted[key] : @"";
+            NSString *cur = [mergedDeleted[em] isKindOfClass:[NSString class]] ? mergedDeleted[em] : @"";
+            if (ts.length > 0 && [ts compare:cur] == NSOrderedDescending) {
+                mergedDeleted[em] = ts;
+            }
+        }
+    }
+
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *accMap = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *sessMap = [NSMutableDictionary dictionary];
+    NSArray *oldAccounts = [store[@"accounts"] isKindOfClass:[NSArray class]] ? store[@"accounts"] : @[];
+    for (NSDictionary *acc in oldAccounts) {
+        NSString *em = [acc[@"email"] isKindOfClass:[NSString class]] ? [acc[@"email"] lowercaseString] : @"";
+        if (!em.length) continue;
+        NSMutableDictionary *mut = [acc mutableCopy];
+        if (![mut[@"source_machine"] isKindOfClass:[NSString class]] || ![mut[@"source_machine"] length]) {
+            mut[@"source_machine"] = localMachine;
+        }
+        NSDictionary *sess = [self vaultLoadSessionForAccountId:mut[@"id"]];
+        if (sess[@"refresh_token"]) {
+            accMap[em] = mut;
+            sessMap[em] = [sess mutableCopy];
+        }
+    }
+
+    NSInteger addedCount = 0;
+    NSInteger updatedCount = 0;
+    NSInteger removedCount = 0;
+    NSISO8601DateFormatter *isoFmt = [[NSISO8601DateFormatter alloc] init];
+
+    if ([incoming isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *entry in incoming) {
+            NSDictionary *inAcc = entry[@"account"];
+            NSDictionary *inSess = entry[@"session"];
+            if (![inAcc isKindOfClass:[NSDictionary class]] || ![inSess isKindOfClass:[NSDictionary class]]) continue;
+            NSString *email = inAcc[@"email"];
+            NSString *rt = inSess[@"refresh_token"];
+            if (![email isKindOfClass:[NSString class]] || !email.length || ![rt isKindOfClass:[NSString class]] || !rt.length) continue;
+            NSString *emKey = [email lowercaseString];
+
+            NSString *inTs = [self accountNewestTimestamp:inAcc];
+            NSString *delTs = [mergedDeleted[emKey] isKindOfClass:[NSString class]] ? mergedDeleted[emKey] : @"";
+            if (delTs.length > 0 && [delTs compare:inTs] == NSOrderedDescending) {
+                continue; // Deleted more recently
+            }
+
+            NSMutableDictionary *cleanSess = [inSess mutableCopy];
+            [cleanSess removeObjectForKey:@"writer_id"];
+
+            NSMutableDictionary *inMut = [inAcc mutableCopy];
+            if (![inMut[@"id"] isKindOfClass:[NSString class]] || ![inMut[@"id"] length]) {
+                inMut[@"id"] = [[NSUUID UUID] UUIDString];
+            }
+            if (![inMut[@"source_machine"] isKindOfClass:[NSString class]] || ![inMut[@"source_machine"] length]) {
+                inMut[@"source_machine"] = peerLabel;
+            }
+            inMut[@"token_fingerprint"] = [self tokenFingerprint:rt];
+
+            NSMutableDictionary *existing = accMap[emKey];
+            if (!existing) {
+                accMap[emKey] = inMut;
+                sessMap[emKey] = cleanSess;
+                addedCount++;
+            } else {
+                NSString *localTs = [self accountNewestTimestamp:existing];
+                NSString *keepId = existing[@"id"];
+                if ([inTs compare:localTs] == NSOrderedDescending) {
+                    NSString *fallbackSrc = existing[@"source_machine"];
+                    inMut[@"id"] = keepId;
+                    if (![inMut[@"source_machine"] length] && fallbackSrc.length > 0) {
+                        inMut[@"source_machine"] = fallbackSrc;
+                    }
+                    accMap[emKey] = inMut;
+                    updatedCount++;
+                }
+                NSDate *localExp = [isoFmt dateFromString:sessMap[emKey][@"expiry"] ?: @""] ?: [NSDate distantPast];
+                NSDate *inExp = [isoFmt dateFromString:cleanSess[@"expiry"] ?: @""] ?: [NSDate distantPast];
+                if ([inExp compare:localExp] == NSOrderedDescending) {
+                    sessMap[emKey] = cleanSess;
+                }
+            }
+        }
+    }
+
+    // Apply tombstones to local-only entries
+    NSMutableSet *keepIds = [NSMutableSet set];
+    NSMutableArray *finalAccounts = [NSMutableArray array];
+    NSArray<NSString *> *sortedKeys = [[accMap allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *emKey in sortedKeys) {
+        NSMutableDictionary *acc = accMap[emKey];
+        NSString *accTs = [self accountNewestTimestamp:acc];
+        NSString *delTs = [mergedDeleted[emKey] isKindOfClass:[NSString class]] ? mergedDeleted[emKey] : @"";
+        if (delTs.length > 0 && [delTs compare:accTs] == NSOrderedDescending) {
+            removedCount++;
+            continue;
+        }
+        NSMutableDictionary *sess = sessMap[emKey];
+        if (acc[@"id"] && sess[@"refresh_token"]) {
+            [self vaultSaveSession:sess forAccountId:acc[@"id"]];
+            [keepIds addObject:acc[@"id"]];
+            [finalAccounts addObject:acc];
+        }
+    }
+
+    // Clean removed vault keys
+    for (NSDictionary *oldAcc in oldAccounts) {
+        NSString *oid = oldAcc[@"id"];
+        if (oid.length > 0 && ![keepIds containsObject:oid]) {
+            [self vaultDeleteKey:oid];
+        }
+    }
+
+    store[@"accounts"] = finalAccounts;
+    store[@"deleted_accounts"] = mergedDeleted;
+    NSString *curId = [store[@"current_account_id"] isKindOfClass:[NSString class]] ? store[@"current_account_id"] : nil;
+    if (!curId || ![keepIds containsObject:curId]) {
+        store[@"current_account_id"] = [NSNull null];
+    }
+    [self saveAccountsStoreLocked:store];
+
+    return @{
+        @"added": @(addedCount),
+        @"updated": @(updatedCount),
+        @"removed": @(removedCount),
+        @"total": @(finalAccounts.count)
+    };
+}
+
 - (NSDictionary *)importCurrentSession {
     NSDictionary *live = [self readLiveAntigravitySession];
     if (!live || !live[@"refresh_token"]) {
@@ -1510,6 +1672,13 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         target[@"token_fingerprint"] = fp;
         target[@"needs_relogin"] = @NO;
         target[@"last_error"] = [NSNull null];
+        target[@"source_machine"] = [self localMachineDisplayName];
+        target[@"updated_at"] = [self iso8601Now];
+        if ([store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *del = [store[@"deleted_accounts"] mutableCopy];
+            [del removeObjectForKey:[email lowercaseString]];
+            store[@"deleted_accounts"] = del;
+        }
         if ([snap[@"success"] boolValue]) {
             target[@"quota"] = snap[@"quota"] ?: @[];
             target[@"tier"] = snap[@"tier"] ?: [NSNull null];
@@ -1587,6 +1756,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                     }
                     mut[@"last_error"] = [NSString stringWithFormat:[self locVi:@"Không lấy được quota từ Google (%@)." en:@"Could not fetch quota from Google (%@)."], snap[@"error"] ?: @"unknown"];
                 }
+                mut[@"updated_at"] = [self iso8601Now];
                 accounts[i] = mut;
                 [self saveAccountsStoreLocked:store];
                 return @{@"success": @YES, @"account": mut};
@@ -1796,6 +1966,14 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                 if ([accounts[i][@"protected"] boolValue]) {
                     return @{@"success": @NO, @"error": [self locVi:@"Tài khoản đang được bảo vệ. Hãy bỏ bảo vệ trước khi xóa." en:@"Account is protected. Unprotect it before deleting."]};
                 }
+                NSString *delEmail = [accounts[i][@"email"] isKindOfClass:[NSString class]] ? [accounts[i][@"email"] lowercaseString] : @"";
+                if (delEmail.length > 0) {
+                    NSMutableDictionary *delMap = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]
+                        ? [store[@"deleted_accounts"] mutableCopy]
+                        : [NSMutableDictionary dictionary];
+                    delMap[delEmail] = [self iso8601Now];
+                    store[@"deleted_accounts"] = delMap;
+                }
                 [accounts removeObjectAtIndex:i];
                 if ([store[@"current_account_id"] isEqualToString:accountId]) {
                     store[@"current_account_id"] = [NSNull null];
@@ -1830,6 +2008,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                 } else {
                     [mut removeObjectForKey:@"tier_override"];
                 }
+                mut[@"updated_at"] = [self iso8601Now];
                 accounts[i] = mut;
                 [self saveAccountsStoreLocked:store];
                 return @{@"success": @YES, @"account": mut};
@@ -2484,18 +2663,43 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                 return;
             }
 
+            NSDictionary *bodyObj = reqBody.length ? [NSJSONSerialization JSONObjectWithData:reqBody options:0 error:nil] : nil;
+            NSArray *inAccounts = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"accounts"] isKindOfClass:[NSArray class]]) ? bodyObj[@"accounts"] : nil;
+            NSDictionary *inDeleted = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]) ? bodyObj[@"deleted_accounts"] : nil;
+            NSString *remoteMachine = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"machine_name"] isKindOfClass:[NSString class]]) ? bodyObj[@"machine_name"] : @"Peer Mac";
+
             NSMutableArray *exportAccounts = [NSMutableArray array];
+            NSDictionary *exportDeleted = @{};
             NSDictionary *prioritySettings = nil;
+            NSInteger pushedToServer = 0;
+            BOOL didChangeServer = NO;
+
             @synchronized (self.storeLock) {
-                NSDictionary *store = [self loadAccountsStoreLocked];
+                NSMutableDictionary *store = [self loadAccountsStoreLocked];
+                if (inAccounts.count > 0 || inDeleted.count > 0) {
+                    NSDictionary *mergeStats = [self mergeTwoWayAccountsLocked:store
+                                                               incomingEntries:inAccounts ?: @[]
+                                                               incomingDeleted:inDeleted ?: @{}
+                                                                 remoteMachine:remoteMachine];
+                    pushedToServer = [mergeStats[@"added"] integerValue];
+                    didChangeServer = ([mergeStats[@"added"] integerValue] > 0 || [mergeStats[@"updated"] integerValue] > 0 || [mergeStats[@"removed"] integerValue] > 0);
+                    store = [self loadAccountsStoreLocked];
+                }
+
+                NSString *localMachine = [self localMachineDisplayName];
                 for (NSDictionary *acc in store[@"accounts"]) {
                     NSDictionary *sess = [self vaultLoadSessionForAccountId:acc[@"id"]];
                     if (!sess[@"refresh_token"]) continue;
+                    NSMutableDictionary *accOut = [acc mutableCopy];
+                    if (![accOut[@"source_machine"] isKindOfClass:[NSString class]] || ![accOut[@"source_machine"] length]) {
+                        accOut[@"source_machine"] = localMachine;
+                    }
                     [exportAccounts addObject:@{
-                        @"account": acc,
+                        @"account": accOut,
                         @"session": sess
                     }];
                 }
+                exportDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? store[@"deleted_accounts"] : @{};
                 NSDictionary *settings = [self loadSettingsDict];
                 prioritySettings = @{
                     @"tier_priority": settings[@"tier_priority"] ?: @[@"ultra", @"pro_paid", @"pro_trial", @"free"],
@@ -2504,9 +2708,16 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                 };
             }
 
+            if (didChangeServer && self.eventHandler) {
+                self.eventHandler(@"accountsChanged", @{});
+            }
+
             NSDictionary *payload = @{
                 @"success": @YES,
+                @"machine_name": [self localMachineDisplayName],
                 @"accounts": exportAccounts,
+                @"deleted_accounts": exportDeleted,
+                @"pushed_to_peer": @(pushedToServer),
                 @"priority": prioritySettings ?: @{}
             };
             NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
@@ -2547,10 +2758,42 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         return @{@"success": @NO, @"error": [self locVi:@"Định dạng IP hoặc URL không hợp lệ." en:@"Invalid IP or URL format."]};
     }
 
+    // Build local 2-way payload (accounts + tombstones + machine name)
+    NSMutableArray *localExport = [NSMutableArray array];
+    NSDictionary *localDeleted = @{};
+    NSString *localMachine = [self localMachineDisplayName];
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            NSDictionary *sess = [self vaultLoadSessionForAccountId:acc[@"id"]];
+            if (!sess[@"refresh_token"]) continue;
+            NSMutableDictionary *cleanSess = [sess mutableCopy];
+            [cleanSess removeObjectForKey:@"writer_id"];
+            NSMutableDictionary *accOut = [acc mutableCopy];
+            if (![accOut[@"source_machine"] isKindOfClass:[NSString class]] || ![accOut[@"source_machine"] length]) {
+                accOut[@"source_machine"] = localMachine;
+            }
+            [localExport addObject:@{
+                @"account": accOut,
+                @"session": cleanSess
+            }];
+        }
+        localDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? store[@"deleted_accounts"] : @{};
+    }
+
+    NSDictionary *reqPayload = @{
+        @"machine_name": localMachine,
+        @"accounts": localExport,
+        @"deleted_accounts": localDeleted
+    };
+    NSData *reqBodyData = [NSJSONSerialization dataWithJSONObject:reqPayload options:0 error:nil];
+
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
     [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
-    req.timeoutInterval = 10.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = reqBodyData;
+    req.timeoutInterval = 20.0;
 
     NSString *httpErr = nil;
     NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
@@ -2567,53 +2810,39 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
 
     NSArray *incoming = [json[@"accounts"] isKindOfClass:[NSArray class]] ? json[@"accounts"] : @[];
+    NSDictionary *remoteDeleted = [json[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? json[@"deleted_accounts"] : @{};
+    NSString *remoteMachine = [json[@"machine_name"] isKindOfClass:[NSString class]] ? json[@"machine_name"] : trimmedHost;
+    NSInteger pushedCount = [json[@"pushed_to_peer"] integerValue];
+    NSInteger pulledCount = 0;
     NSInteger syncedCount = 0;
 
     @synchronized (self.storeLock) {
         NSMutableDictionary *store = [self loadAccountsStoreLocked];
-        NSArray *oldAccounts = [store[@"accounts"] isKindOfClass:[NSArray class]] ? store[@"accounts"] : @[];
-        for (NSDictionary *oldAcc in oldAccounts) {
-            if ([oldAcc[@"id"] length]) {
-                [self vaultDeleteKey:oldAcc[@"id"]];
-            }
-        }
-
-        NSMutableArray *newAccounts = [NSMutableArray array];
-        for (NSDictionary *entry in incoming) {
-            NSDictionary *inAcc = entry[@"account"];
-            NSDictionary *inSess = entry[@"session"];
-            if (![inAcc isKindOfClass:[NSDictionary class]] || ![inSess isKindOfClass:[NSDictionary class]]) continue;
-            NSString *email = inAcc[@"email"];
-            NSString *rt = inSess[@"refresh_token"];
-            if (!email.length || !rt.length) continue;
-
-            NSMutableDictionary *target = [inAcc mutableCopy];
-            if (![target[@"id"] length]) target[@"id"] = [[NSUUID UUID] UUIDString];
-            target[@"token_fingerprint"] = [self tokenFingerprint:rt];
-            NSMutableDictionary *cleanSess = [inSess mutableCopy];
-            [cleanSess removeObjectForKey:@"writer_id"];
-            [self vaultSaveSession:cleanSess forAccountId:target[@"id"]];
-            [newAccounts addObject:target];
-            syncedCount++;
-        }
-
-        store[@"accounts"] = newAccounts;
-        store[@"current_account_id"] = [NSNull null];
-        [self saveAccountsStoreLocked:store];
+        NSDictionary *mergeStats = [self mergeTwoWayAccountsLocked:store
+                                                   incomingEntries:incoming
+                                                   incomingDeleted:remoteDeleted
+                                                     remoteMachine:remoteMachine];
+        pulledCount = [mergeStats[@"added"] integerValue];
+        syncedCount = [mergeStats[@"total"] integerValue];
 
         if ([json[@"priority"] isKindOfClass:[NSDictionary class]] && [json[@"priority"] count] > 0) {
             [self saveSettings:json[@"priority"]];
         }
     }
 
-    // Remember peer host & PIN for quick re-sync / LAN update
+    // Remember peer host & PIN for quick re-sync
     NSMutableDictionary *settings = [self loadSettingsDict];
     settings[@"lan_peer_host"] = trimmedHost;
     NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
     if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
     [self vaultSaveKey:@"lan_peer_pin" value:trimmedPin];
 
-    return @{@"success": @YES, @"synced_count": @(syncedCount)};
+    return @{
+        @"success": @YES,
+        @"synced_count": @(syncedCount),
+        @"pushed_count": @(pushedCount),
+        @"pulled_count": @(pulledCount)
+    };
 }
 
 - (NSDictionary *)installAndRelaunchFromZipData:(NSData *)zipData {

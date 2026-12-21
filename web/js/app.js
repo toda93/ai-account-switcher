@@ -92,7 +92,7 @@ const I18N = {
     copy: 'Copy',
     syncPin: 'Mã PIN:',
     regenPin: 'Đổi PIN',
-    lanClientNote: 'Máy nhận (Máy 2): Nhập IP và Mã PIN của Máy 1 để đồng bộ tài khoản sang máy này.',
+    lanClientNote: 'Máy nhận (Máy 2): Nhập IP và Mã PIN của Máy 1 để đồng bộ tài khoản 2 chiều (tự gắn nhãn máy nguồn).',
     peerIpLabel: 'IP hoặc Cloudflare URL của Máy 1',
     peerPinLabel: 'Mã PIN của Máy 1',
     syncNow: 'Đồng bộ Acc',
@@ -187,7 +187,7 @@ const I18N = {
     toastCfOpeningLogin: 'Đang mở đăng nhập Cloudflare trên trình duyệt...',
     toastCfLoginSaved: 'Đã lưu đăng nhập Cloudflare (~/.cloudflared/cert.pem)!',
     toastCfLoginFailed: 'Đăng nhập Cloudflare thất bại.',
-    toastSyncedAccounts: 'Đã đồng bộ {n} tài khoản!',
+    toastSyncedAccounts: 'Đã đồng bộ Acc 2 chiều: {n} tài khoản (nhận {pulled}, gửi {pushed})!',
     toastLanSyncFailed: 'Đồng bộ LAN thất bại.',
     toastGitHubUpdateFailed: 'Cập nhật từ GitHub thất bại.',
     toastSkillCompareFailed: 'So sánh Skills thất bại.',
@@ -257,7 +257,7 @@ const I18N = {
     copy: 'Copy',
     syncPin: 'Sync PIN:',
     regenPin: 'New PIN',
-    lanClientNote: 'Target Machine (Machine 2): Enter Machine 1 IP and PIN to sync accounts here.',
+    lanClientNote: 'Target Machine (Machine 2): Enter Machine 1 IP and PIN to sync accounts 2-way (tagged with source machine).',
     peerIpLabel: 'Machine 1 IP or Cloudflare URL',
     peerPinLabel: 'Machine 1 PIN',
     syncNow: 'Sync Accounts',
@@ -352,7 +352,7 @@ const I18N = {
     toastCfOpeningLogin: 'Opening Cloudflare login in browser...',
     toastCfLoginSaved: 'Cloudflare login saved (~/.cloudflared/cert.pem)!',
     toastCfLoginFailed: 'Cloudflare login failed.',
-    toastSyncedAccounts: 'Synced {n} account(s)!',
+    toastSyncedAccounts: '2-way Account Sync complete: {n} account(s) (pulled {pulled}, pushed {pushed})!',
     toastLanSyncFailed: 'LAN Sync failed.',
     toastGitHubUpdateFailed: 'GitHub update failed.',
     toastSkillCompareFailed: 'Skill compare failed.',
@@ -534,6 +534,7 @@ function render() {
             ${(activeAcc.priority && activeAcc.priority < 3) ? `<span class="badge badge-warn">⭐ P${activeAcc.priority}</span>` : ''}
             ${displayTierLabel(activeAcc) ? `<span class="badge badge-tier">${escapeHtml(displayTierLabel(activeAcc))}</span>` : ''}
             ${recBadge}
+            ${activeAcc.source_machine ? `<span class="badge badge-machine">💻 ${escapeHtml(activeAcc.source_machine)}</span>` : ''}
             ${activeAcc.label ? `<span class="badge">${escapeHtml(activeAcc.label)}</span>` : ''}
           </div>
         </div>
@@ -547,7 +548,7 @@ function render() {
   const q = (document.getElementById('search-input').value || '').trim().toLowerCase();
   const filtered = state.accounts.filter((a) => {
     if (!q) return true;
-    return (a.email || '').toLowerCase().includes(q) || (a.label || '').toLowerCase().includes(q);
+    return (a.email || '').toLowerCase().includes(q) || (a.label || '').toLowerCase().includes(q) || (a.source_machine || '').toLowerCase().includes(q);
   });
 
   const listEl = document.getElementById('accounts-list');
@@ -567,6 +568,7 @@ function render() {
               ${isActive ? `<span class="badge badge-active">${t('active')}</span>` : ''}
               ${(acc.priority && acc.priority !== 3) ? `<span class="badge ${acc.priority < 3 ? 'badge-warn' : ''}">⭐ P${acc.priority}</span>` : ''}
               ${displayTierLabel(acc) ? `<span class="badge badge-tier">${escapeHtml(displayTierLabel(acc))}</span>` : ''}
+              ${acc.source_machine ? `<span class="badge badge-machine">💻 ${escapeHtml(acc.source_machine)}</span>` : ''}
               ${acc.label ? `<span class="badge">${escapeHtml(acc.label)}</span>` : ''}
               ${acc.protected ? `<span class="badge">🔒 ${t('protected')}</span>` : ''}
               ${acc.needs_relogin ? `<span class="badge badge-warn">${t('reloginNeeded')}</span>` : ''}
@@ -954,7 +956,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await nativeCall('syncFromLanPeer', { host, pin });
     btn.disabled = false;
     if (res.success) {
-      showToast(t('toastSyncedAccounts').replace('{n}', res.synced_count), 'success');
+      showToast(t('toastSyncedAccounts').replace('{n}', res.synced_count || 0).replace('{pulled}', res.pulled_count || 0).replace('{pushed}', res.pushed_count || 0), 'success');
       closeModal('lan-modal');
       await loadAccounts();
     } else {
