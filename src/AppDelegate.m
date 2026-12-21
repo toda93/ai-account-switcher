@@ -245,6 +245,7 @@
             [self.popover showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
             [NSApp activateIgnoringOtherApps:YES];
         }
+        [self emitEventToWeb:@"popoverOpened" data:@{}];
         // Health-check WebContent process in case macOS Jetsam killed it under memory pressure
         __weak typeof(self) weakSelf = self;
         [self.webView evaluateJavaScript:@"!!(document.body && document.body.children.length)"
@@ -295,6 +296,7 @@
     self.detachedWindowController.window.contentView = self.webView;
     [self.detachedWindowController showWindow:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    [self emitEventToWeb:@"popoverOpened" data:@{}];
 }
 
 - (void)quickSwitchAccount:(NSMenuItem *)sender {

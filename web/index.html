@@ -226,10 +226,21 @@
         </label>
 
         <hr class="divider" />
-        <p class="section-note" data-i18n="githubUpdateNote">Cập nhật tự động từ GitHub Releases (dùng chung cho mọi máy, không cần cập nhật qua LAN)</p>
+        <p class="section-note" data-i18n="githubUpdateNote">Cập nhật ứng dụng từ GitHub Releases</p>
         <label class="field">
           <span data-i18n="githubRepoLabel">GitHub Repository (owner/repo)</span>
           <input type="text" id="set-github-repo" placeholder="toda93/antigravity-switcher" />
+        </label>
+        <label class="field">
+          <span data-i18n="githubCheckInterval">Chu kỳ kiểm tra cập nhật GitHub</span>
+          <select id="set-github-interval">
+            <option value="10" data-i18n="ghInt10">10 phút (Mặc định / Thấp nhất)</option>
+            <option value="15" data-i18n="ghInt15">15 phút</option>
+            <option value="30" data-i18n="ghInt30">30 phút</option>
+            <option value="60" data-i18n="ghInt60">1 giờ</option>
+            <option value="180" data-i18n="ghInt180">3 giờ</option>
+            <option value="360" data-i18n="ghInt360">6 giờ</option>
+          </select>
         </label>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="section-note" id="app-version-label" style="font-family:monospace;">v1.0.0</span>

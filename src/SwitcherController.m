@@ -31,6 +31,9 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 @property (nonatomic, strong) NSTask *cfTunnelTask;
 @property (nonatomic, assign) BOOL cfTunnelRunning;
 @property (nonatomic, strong) NSString *cfTunnelUrl;
+@property (nonatomic, strong) NSString *ghUpdateETag;
+@property (nonatomic, strong) NSDictionary *ghUpdateCachedResult;
+@property (nonatomic, strong) NSDate *ghUpdateLastCheckedAt;
 @end
 
 @implementation SwitcherController
@@ -842,10 +845,12 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSInteger status = httpResp ? httpResp.statusCode : 0;
     NSDictionary *json = respData ? [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil] : nil;
     NSString *bodyText = respData ? [[NSString alloc] initWithData:respData encoding:NSUTF8StringEncoding] : @"";
+    NSString *etag = httpResp ? ([httpResp valueForHTTPHeaderField:@"ETag"] ?: @"") : @"";
     return @{
         @"status": @(status),
         @"json": json ?: [NSNull null],
-        @"body": bodyText ?: @""
+        @"body": bodyText ?: @"",
+        @"etag": etag
     };
 }
 
@@ -1877,6 +1882,8 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     settings[@"cf_tunnel_token"] = [self vaultLoadKey:@"cf_tunnel_token"] ?: @"";
     settings[@"cf_tunnel_domain"] = settings[@"cf_tunnel_domain"] ?: @"";
     settings[@"github_update_repo"] = [settings[@"github_update_repo"] length] ? settings[@"github_update_repo"] : @"toda93/antigravity-switcher";
+    NSInteger ghMins = MAX(10, [settings[@"github_check_interval_minutes"] integerValue] ?: 10);
+    settings[@"github_check_interval_minutes"] = @(ghMins);
     settings[@"app_version"] = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
     settings[@"success"] = @YES;
     return settings;
@@ -1944,6 +1951,10 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
     if ([settings[@"github_update_repo"] isKindOfClass:[NSString class]]) {
         current[@"github_update_repo"] = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"]];
+    }
+    if (settings[@"github_check_interval_minutes"] != nil) {
+        NSInteger ghMins = MAX(10, [settings[@"github_check_interval_minutes"] integerValue]);
+        current[@"github_check_interval_minutes"] = @(ghMins);
     }
 
     NSData *data = [NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingPrettyPrinted error:nil];
@@ -2688,16 +2699,38 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         return @{@"success": @NO};
     }
 
+    // Respect user-configured throttle cache (minimum & default: 10 minutes)
+    NSInteger ghIntervalMins = MAX(10, [settings[@"github_check_interval_minutes"] integerValue] ?: 10);
+    NSTimeInterval minIntervalSec = ghIntervalMins * 60.0;
+    if (self.ghUpdateCachedResult && self.ghUpdateLastCheckedAt &&
+        [[self.ghUpdateCachedResult[@"repo"] ?: @"" lowercaseString] isEqualToString:[slug lowercaseString]] &&
+        [[NSDate date] timeIntervalSinceDate:self.ghUpdateLastCheckedAt] < minIntervalSec) {
+        return self.ghUpdateCachedResult;
+    }
+
     NSString *apiUrlStr = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", slug];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:apiUrlStr]];
     [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
     [req setValue:@"AntigravitySwitcher" forHTTPHeaderField:@"User-Agent"];
+    if (self.ghUpdateETag.length > 0 &&
+        [[self.ghUpdateCachedResult[@"repo"] ?: @"" lowercaseString] isEqualToString:[slug lowercaseString]]) {
+        [req setValue:self.ghUpdateETag forHTTPHeaderField:@"If-None-Match"];
+    }
     req.timeoutInterval = 15.0;
 
     NSString *httpErr = nil;
     NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
-    if (!resp || [resp[@"status"] integerValue] != 200) {
-        return @{@"success": @NO};
+    self.ghUpdateLastCheckedAt = [NSDate date];
+    if (!resp) {
+        return self.ghUpdateCachedResult ?: @{@"success": @NO};
+    }
+    NSInteger status = [resp[@"status"] integerValue];
+    if (status == 304) {
+        // Not Modified — costs 0 GitHub API rate-limit quota
+        return self.ghUpdateCachedResult ?: @{@"success": @YES, @"has_update": @NO, @"repo": slug};
+    }
+    if (status == 403 || status == 429 || status != 200) {
+        return self.ghUpdateCachedResult ?: @{@"success": @NO};
     }
 
     NSDictionary *release = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
@@ -2722,7 +2755,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     }
 
     NSString *htmlUrl = [release[@"html_url"] isKindOfClass:[NSString class]] ? release[@"html_url"] : @"";
-    return @{
+    NSDictionary *result = @{
         @"success": @YES,
         @"has_update": @(hasUpdate && hasZip),
         @"current_version": currentVer,
@@ -2730,6 +2763,10 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         @"release_url": htmlUrl,
         @"repo": slug
     };
+    NSString *newEtag = [resp[@"etag"] isKindOfClass:[NSString class]] ? resp[@"etag"] : @"";
+    if (newEtag.length > 0) self.ghUpdateETag = newEtag;
+    self.ghUpdateCachedResult = result;
+    return result;
 }
 
 - (NSDictionary *)updateAppFromGitHub:(NSString *)repoSlug {

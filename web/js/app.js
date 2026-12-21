@@ -135,7 +135,7 @@ const I18N = {
     skillsFileIdentical: 'File <strong>{file}</strong> giống hệt nhau trên cả 2 máy.',
     localMachineDefault: 'Máy này',
     remoteMachineDefault: 'Máy kia',
-    githubUpdateNote: 'Cập nhật tự động từ GitHub Releases (dùng chung cho mọi máy, không cần cập nhật qua LAN)',
+    githubUpdateNote: 'Cập nhật ứng dụng từ GitHub Releases',
     githubRepoLabel: 'GitHub Repository (owner/repo)',
     updateFromGitHub: '⬇ Cập nhật từ GitHub',
     checkingGitHub: 'Đang kiểm tra bản mới trên GitHub...',
@@ -194,7 +194,14 @@ const I18N = {
     toastSkillSyncFailed: 'Đồng bộ Skills thất bại.',
     updateBannerText: '✨ Có bản mới v{v}',
     viewReleaseNotes: 'Xem thay đổi',
-    updateNow: '⬇ Cập nhật'
+    updateNow: '⬇ Cập nhật',
+    githubCheckInterval: 'Chu kỳ kiểm tra cập nhật GitHub',
+    ghInt10: '10 phút (Mặc định / Thấp nhất)',
+    ghInt15: '15 phút',
+    ghInt30: '30 phút',
+    ghInt60: '1 giờ',
+    ghInt180: '3 giờ',
+    ghInt360: '6 giờ'
   },
   en: {
     appTitle: 'Antigravity Switcher',
@@ -293,7 +300,7 @@ const I18N = {
     skillsFileIdentical: 'File <strong>{file}</strong> is identical on both machines.',
     localMachineDefault: 'Local',
     remoteMachineDefault: 'Remote',
-    githubUpdateNote: 'Auto-update from GitHub Releases (shared across all machines, no LAN update needed)',
+    githubUpdateNote: 'Update app from GitHub Releases',
     githubRepoLabel: 'GitHub Repository (owner/repo)',
     updateFromGitHub: '⬇ Update from GitHub',
     checkingGitHub: 'Checking GitHub for updates...',
@@ -352,7 +359,14 @@ const I18N = {
     toastSkillSyncFailed: 'Skill sync failed.',
     updateBannerText: '✨ New version v{v} available',
     viewReleaseNotes: "What's new",
-    updateNow: '⬇ Update'
+    updateNow: '⬇ Update',
+    githubCheckInterval: 'GitHub update check interval',
+    ghInt10: '10 minutes (Default / Min)',
+    ghInt15: '15 minutes',
+    ghInt30: '30 minutes',
+    ghInt60: '1 hour',
+    ghInt180: '3 hours',
+    ghInt360: '6 hours'
   }
 };
 
@@ -693,6 +707,7 @@ async function openSettingsModal() {
     document.getElementById('set-cf-token').value = res.cf_tunnel_token || '';
     document.getElementById('set-cf-domain').value = res.cf_tunnel_domain || '';
     document.getElementById('set-github-repo').value = res.github_update_repo || '';
+    document.getElementById('set-github-interval').value = String(Math.max(10, Number(res.github_check_interval_minutes) || 10));
     document.getElementById('app-version-label').textContent = `v${res.app_version || '1.0.0'}`;
     document.getElementById('settings-modal').classList.remove('hidden');
   }
@@ -764,7 +779,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   setTimeout(checkForAppUpdate, 3000);
-  setInterval(checkForAppUpdate, 6 * 60 * 60 * 1000);
+  scheduleGitHubUpdateTimer((settings && settings.github_check_interval_minutes) || 10);
 
   document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
   document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
@@ -844,12 +859,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       auto_switch_threshold_percent: Number(document.getElementById('set-switch-threshold').value),
       cf_tunnel_token: document.getElementById('set-cf-token').value,
       cf_tunnel_domain: document.getElementById('set-cf-domain').value,
-      github_update_repo: document.getElementById('set-github-repo').value
+      github_update_repo: document.getElementById('set-github-repo').value,
+      github_check_interval_minutes: Math.max(10, Number(document.getElementById('set-github-interval').value) || 10)
     };
     const res = await nativeCall('saveSettings', { settings: payload });
     if (res.success) {
       state.locale = res.ui_locale || 'vi';
       state.auto_switch_on_exhausted = res.auto_switch_on_exhausted !== false;
+      scheduleGitHubUpdateTimer(res.github_check_interval_minutes || 10);
       closeModal('settings-modal');
       applyLocale();
       render();
@@ -1058,6 +1075,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   addNativeEventListener('accountsChanged', loadAccounts);
   addNativeEventListener('skillsChanged', loadSkills);
+  addNativeEventListener('popoverOpened', checkForAppUpdate);
   addNativeEventListener('lanSyncUpdated', (data) => {
     if (data && data.success) updateLanModalFields(data);
   });
@@ -1079,12 +1097,22 @@ function renderUpdateBanner() {
   }
 }
 
+let ghCheckTimer = null;
+function scheduleGitHubUpdateTimer(minutes) {
+  if (ghCheckTimer) clearInterval(ghCheckTimer);
+  const mins = Math.max(10, Number(minutes) || 10);
+  ghCheckTimer = setInterval(checkForAppUpdate, mins * 60 * 1000);
+}
+
 async function checkForAppUpdate() {
   try {
     const res = await nativeCall('checkGitHubUpdate');
     if (res && res.success && res.has_update) {
+      const prevVer = state.availableUpdate && state.availableUpdate.latest_version;
+      if (prevVer !== res.latest_version) {
+        state.updateDismissed = false;
+      }
       state.availableUpdate = res;
-      state.updateDismissed = false;
       renderUpdateBanner();
     }
   } catch (e) {}
