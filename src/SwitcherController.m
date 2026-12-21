@@ -14,7 +14,7 @@
 #import <ifaddrs.h>
 #import <unistd.h>
 
-static NSString * const kVaultService = @"com.tongdang.AntigravitySwitcher";
+static NSString * const kVaultService = @"com.antigravity.switcher";
 static NSString * const kAntigravityKeychainService = @"gemini";
 static NSString * const kAntigravityKeychainAccount = @"antigravity";
 static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthToken";
@@ -1785,7 +1785,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 #pragma mark - Settings & Launch at Login
 
 - (NSString *)launchAgentPath {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents/com.tongdang.AntigravitySwitcher.plist"];
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents/com.antigravity.switcher.plist"];
 }
 
 - (BOOL)isLaunchAtLoginEnabled {
@@ -1805,7 +1805,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             @"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
             @"<plist version=\"1.0\">\n<dict>\n"
-            @"    <key>Label</key>\n    <string>com.tongdang.AntigravitySwitcher</string>\n"
+            @"    <key>Label</key>\n    <string>com.antigravity.switcher</string>\n"
             @"    <key>ProgramArguments</key>\n    <array>\n"
             @"        <string>/usr/bin/open</string>\n        <string>-a</string>\n        <string>%@</string>\n"
             @"    </array>\n"

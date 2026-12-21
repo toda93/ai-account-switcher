@@ -176,7 +176,7 @@ Khi bấm **`🧩 Đồng bộ Skills`**:
 ## Bảo mật & Quyền riêng tư
 
 - Không gửi token, email hay custom skill lên bất kỳ máy chủ bên thứ ba nào.
-- Token OAuth & Sync PIN được lưu an toàn trong **macOS Keychain** (`com.tongdang.AntigravitySwitcher`).
+- Token OAuth & Sync PIN được lưu an toàn trong **macOS Keychain** (`com.antigravity.switcher`).
 - Metadata version của skill được lưu cục bộ tại `~/Library/Application Support/AntigravitySwitcher/skills_meta.json`.
 - HTTP server LAN Sync chỉ hoạt động khi bạn chủ động bật và yêu cầu header `X-Sync-Pin` hợp lệ cho mọi endpoint (`/api/sync`, `/api/app-bundle`, `/api/skills`, `/api/skills/apply`).
 

@@ -2,7 +2,7 @@
 
 APP_NAME = AntigravitySwitcher
 APP_BUNDLE = $(APP_NAME).app
-PLIST_PATH = $(HOME)/Library/LaunchAgents/com.tongdang.AntigravitySwitcher.plist
+PLIST_PATH = $(HOME)/Library/LaunchAgents/com.antigravity.switcher.plist
 
 .PHONY: all build run install update release dev autostart autostart-remove clean
 
@@ -30,7 +30,7 @@ install: build
 autostart:
 	@echo "🚀 Setting up autostart on boot..."
 	@mkdir -p $(HOME)/Library/LaunchAgents 2>/dev/null || true
-	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.tongdang.AntigravitySwitcher</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/usr/bin/open</string>\n        <string>-a</string>\n        <string>/Applications/AntigravitySwitcher.app</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n</dict>\n</plist>\n' > $(PLIST_PATH) 2>/dev/null || true
+	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.antigravity.switcher</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/usr/bin/open</string>\n        <string>-a</string>\n        <string>/Applications/AntigravitySwitcher.app</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n</dict>\n</plist>\n' > $(PLIST_PATH) 2>/dev/null || true
 	@echo "✅ Autostart ready."
 
 autostart-remove:

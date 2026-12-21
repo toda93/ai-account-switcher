@@ -176,7 +176,7 @@ When you click **`🧩 Sync Skills`**:
 ## Security & Privacy
 
 - No tokens, emails, or custom skills are ever sent to third-party servers.
-- OAuth tokens and Sync PINs are stored in **macOS Keychain** (`com.tongdang.AntigravitySwitcher`).
+- OAuth tokens and Sync PINs are stored in **macOS Keychain** (`com.antigravity.switcher`).
 - Skill version metadata is stored locally in `~/Library/Application Support/AntigravitySwitcher/skills_meta.json`.
 - The LAN Sync HTTP server is off by default and enforces a valid `X-Sync-Pin` header on every endpoint (`/api/sync`, `/api/app-bundle`, `/api/skills`, `/api/skills/apply`).
 

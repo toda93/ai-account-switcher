@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>AntigravitySwitcher</string>
     <key>CFBundleIdentifier</key>
-    <string>com.tongdang.AntigravitySwitcher</string>
+    <string>com.antigravity.switcher</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
