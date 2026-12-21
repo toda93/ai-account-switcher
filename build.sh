@@ -28,7 +28,14 @@ if [ -f "$DIR/oauth.local" ]; then
     done < "$DIR/oauth.local"
 fi
 
+ARCH_FLAGS=""
+if [ "$1" = "--universal" ] || [ "$2" = "--universal" ] || [ "${UNIVERSAL:-0}" = "1" ]; then
+    ARCH_FLAGS="-arch arm64 -arch x86_64"
+    echo "🧩 Building Universal Binary (arm64 + x86_64)..."
+fi
+
 clang -fobjc-arc \
+      $ARCH_FLAGS \
       -Wall -Wextra -Wno-unused-parameter \
       -framework Cocoa \
       -framework WebKit \

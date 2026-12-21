@@ -1,0 +1,37 @@
+name: Build & Release macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build Universal macOS binary (arm64 + x86_64)
+        run: |
+          chmod +x build.sh
+          ./build.sh --universal
+          lipo -info AntigravitySwitcher.app/Contents/MacOS/AntigravitySwitcher
+
+      - name: Package AntigravitySwitcher.zip
+        run: |
+          rm -f AntigravitySwitcher.zip
+          ditto -c -k --keepParent AntigravitySwitcher.app AntigravitySwitcher.zip
+          shasum -a 256 AntigravitySwitcher.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" AntigravitySwitcher.zip \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --latest
