@@ -425,6 +425,8 @@
             result = [ctrl updateAppFromGitHub:body[@"repo"] ?: @""];
         } else if ([action isEqualToString:@"listLocalSkills"]) {
             result = [ctrl listLocalSkills];
+        } else if ([action isEqualToString:@"openSkillsFolder"]) {
+            result = [ctrl openSkillsFolder:body[@"skillName"] ?: @""];
         } else if ([action isEqualToString:@"compareSkillsWithPeer"]) {
             result = [ctrl compareSkillsWithPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @""];
         } else if ([action isEqualToString:@"applySkillsSyncWithPeer"]) {

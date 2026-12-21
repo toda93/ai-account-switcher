@@ -44,6 +44,7 @@ typedef void (^SwitcherEventBlock)(NSString *eventName, NSDictionary *data);
 
 // 2-Way Custom Skill Sync
 - (NSDictionary *)listLocalSkills;
+- (NSDictionary *)openSkillsFolder:(NSString *)skillName;
 - (NSDictionary *)compareSkillsWithPeer:(NSString *)host pin:(NSString *)pin;
 - (NSDictionary *)applySkillsSyncWithPeer:(NSString *)host pin:(NSString *)pin resolutions:(NSDictionary *)resolutions;
 

@@ -31,21 +31,49 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- Active Account Hero -->
-      <section class="hero-card" id="active-hero"></section>
+      <!-- Main View Tabs -->
+      <div class="main-tabs">
+        <button class="main-tab active" id="tab-accounts" data-tab="accounts">
+          <span data-i18n="tabAccounts">Tài khoản</span>
+          <span class="tab-count" id="tab-accounts-count">0</span>
+        </button>
+        <button class="main-tab" id="tab-skills" data-tab="skills">
+          🧩 <span data-i18n="tabSkills">Skills</span>
+          <span class="tab-count" id="tab-skills-count">0</span>
+        </button>
+      </div>
 
-      <!-- Action & Search Bar -->
-      <section class="toolbar">
-        <input type="text" id="search-input" class="search-input" placeholder="Tìm email hoặc nhãn..." />
-        <div class="toolbar-btns">
-          <button class="btn btn-toggle" id="btn-toggle-autoswitch">⚡ Auto: BẬT</button>
-          <button class="btn btn-secondary" id="btn-smart-switch" data-i18n="smartSwitch">⚡ Smart Switch</button>
-          <button class="btn btn-primary" id="btn-import-session" data-i18n="importSession">+ Lấy phiên hiện tại</button>
-        </div>
-      </section>
+      <!-- Accounts View -->
+      <div id="view-accounts">
+        <!-- Active Account Hero -->
+        <section class="hero-card" id="active-hero"></section>
 
-      <!-- Accounts List -->
-      <section class="accounts-grid" id="accounts-list"></section>
+        <!-- Action & Search Bar -->
+        <section class="toolbar">
+          <input type="text" id="search-input" class="search-input" placeholder="Tìm email hoặc nhãn..." />
+          <div class="toolbar-btns">
+            <button class="btn btn-toggle" id="btn-toggle-autoswitch">⚡ Auto: BẬT</button>
+            <button class="btn btn-secondary" id="btn-smart-switch" data-i18n="smartSwitch">⚡ Smart Switch</button>
+            <button class="btn btn-primary" id="btn-import-session" data-i18n="importSession">+ Lấy phiên hiện tại</button>
+          </div>
+        </section>
+
+        <!-- Accounts List -->
+        <section class="accounts-grid" id="accounts-list"></section>
+      </div>
+
+      <!-- Skills View -->
+      <div id="view-skills" class="hidden">
+        <section class="toolbar">
+          <input type="text" id="skills-search-input" class="search-input" placeholder="Tìm skill..." />
+          <div class="toolbar-btns">
+            <button class="btn btn-secondary" id="btn-skills-refresh" title="Refresh">↻</button>
+            <button class="btn btn-secondary" id="btn-skills-open-dir" title="Open Skills Folder">📂</button>
+            <button class="btn btn-primary" id="btn-skills-tab-sync" data-i18n="skillsSync2Way">⇄ Đồng bộ 2 chiều</button>
+          </div>
+        </section>
+        <section class="skills-table-wrap" id="skills-table-wrap"></section>
+      </div>
     </main>
   </div>
 
@@ -300,6 +328,29 @@
           <button class="btn btn-secondary" onclick="closeModal('skills-compare-modal')" data-i18n="cancel">Hủy</button>
           <button class="btn btn-primary" id="btn-apply-skills-sync" data-i18n="applySkillsSync">Áp dụng &amp; Đồng bộ</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Skill Content Viewer Modal -->
+  <div class="modal-backdrop hidden" id="skill-view-modal">
+    <div class="modal modal-lg modal-skill-view">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <h2 id="skill-view-title" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">/skill</h2>
+          <span class="ver-pill" id="skill-view-version">v1</span>
+        </div>
+        <button class="icon-btn" onclick="closeModal('skill-view-modal')">✕</button>
+      </div>
+      <div class="modal-body skill-view-body">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <select id="skill-view-file-select" class="compare-select" style="flex:1;"></select>
+        </div>
+        <pre class="skill-code-view" id="skill-view-content"></pre>
+      </div>
+      <div class="modal-footer lan-modal-footer">
+        <button class="btn btn-secondary" id="btn-skill-view-open-dir" data-i18n="skillsOpenDir">📂 Mở thư mục</button>
+        <button class="btn btn-primary" onclick="closeModal('skill-view-modal')" data-i18n="close">Đóng</button>
       </div>
     </div>
   </div>

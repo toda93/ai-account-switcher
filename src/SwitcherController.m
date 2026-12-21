@@ -2377,6 +2377,9 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                         }
                     }
                 }
+                if (appliedCount > 0 && self.eventHandler) {
+                    self.eventHandler(@"skillsChanged", @{});
+                }
                 NSDictionary *payload = @{@"success": @YES, @"applied_count": @(appliedCount)};
                 NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
                 NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
@@ -2976,6 +2979,21 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
 - (NSDictionary *)listLocalSkills {
     return @{@"success": @YES, @"skills": [self scanLocalSkillsDict]};
+}
+
+- (NSDictionary *)openSkillsFolder:(NSString *)skillName {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self customSkillsRootPath];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *target = root;
+    if ([self isValidSkillName:skillName]) {
+        NSString *candidate = [root stringByAppendingPathComponent:skillName];
+        if ([fm fileExistsAtPath:candidate]) {
+            target = candidate;
+        }
+    }
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:target]];
+    return @{@"success": @YES};
 }
 
 - (NSDictionary *)compareSkillsWithPeer:(NSString *)host pin:(NSString *)pin {
