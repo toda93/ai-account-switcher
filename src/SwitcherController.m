@@ -2958,6 +2958,34 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     return hex;
 }
 
+- (NSString *)extractFrontmatterVersionFromMarkdown:(NSString *)md {
+    if (![md isKindOfClass:[NSString class]] || !md.length) return nil;
+    NSString *normalized = [md stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    if (![normalized hasPrefix:@"---"]) return nil;
+    NSArray<NSString *> *lines = [normalized componentsSeparatedByString:@"\n"];
+    if (lines.count < 3) return nil;
+    NSString *first = [lines[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (![first isEqualToString:@"---"]) return nil;
+
+    for (NSUInteger i = 1; i < lines.count; i++) {
+        NSString *line = lines[i];
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([trimmed isEqualToString:@"---"]) break;
+        if ([[trimmed lowercaseString] hasPrefix:@"version:"]) {
+            NSString *val = [[trimmed substringFromIndex:8] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (val.length >= 2 && (([val hasPrefix:@"\""] && [val hasSuffix:@"\""]) || ([val hasPrefix:@"'"] && [val hasSuffix:@"'"]))) {
+                val = [val substringWithRange:NSMakeRange(1, val.length - 2)];
+            }
+            val = [val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([val hasPrefix:@"v"] || [val hasPrefix:@"V"]) {
+                val = [val substringFromIndex:1];
+            }
+            return val.length > 0 ? val : nil;
+        }
+    }
+    return nil;
+}
+
 - (NSDictionary *)scanLocalSkillsDict {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *root = [self customSkillsRootPath];
@@ -3031,9 +3059,13 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                 @"last_synced_version": @(lastSyncedVer)
             };
 
+            NSString *fmVersion = [self extractFrontmatterVersionFromMarkdown:files[@"SKILL.md"]];
+            NSString *displayVersion = fmVersion.length > 0 ? fmVersion : [NSString stringWithFormat:@"%ld", (long)version];
+
             result[skillName] = @{
                 @"name": skillName,
                 @"version": @(version),
+                @"display_version": displayVersion,
                 @"content_hash": hash,
                 @"updated_at": updatedAt,
                 @"last_synced_hash": lastSyncedHash,

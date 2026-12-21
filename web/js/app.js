@@ -1115,15 +1115,52 @@ function extractSkillDescription(skill) {
   const files = (skill && skill.files) || {};
   const md = files['SKILL.md'] || '';
   if (!md) return '';
-  const fmMatch = md.match(/^---\s*\n([\s\S]*?)\n---/);
+  const normalized = String(md).replace(/\r\n/g, '\n');
+  const fmMatch = normalized.match(/^---\s*\n([\s\S]*?)\n---/);
   if (fmMatch) {
-    const descMatch = fmMatch[1].match(/description:\s*>?-?\s*\n?\s*([^\n]+)/i);
-    if (descMatch && descMatch[1]) {
-      return descMatch[1].replace(/^["']|["']$/g, '').trim();
+    const lines = fmMatch[1].split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^description:\s*(.*)$/i);
+      if (!m) continue;
+      let val = (m[1] || '').trim();
+      if (/^[>|][+-]?$/.test(val) || !val) {
+        const parts = [];
+        for (let j = i + 1; j < lines.length; j++) {
+          if (/^\s+/.test(lines[j])) {
+            const t = lines[j].trim();
+            if (t) parts.push(t);
+          } else if (lines[j].trim() === '') {
+            continue;
+          } else {
+            break;
+          }
+        }
+        if (parts.length) return parts.join(' ');
+      } else {
+        return val.replace(/^["']|["']$/g, '').trim();
+      }
     }
   }
-  const firstLine = md.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l && l !== '---');
+  const firstLine = normalized.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l && l !== '---');
   return firstLine || '';
+}
+
+function formatSkillVersion(sk) {
+  if (!sk) return 'v1';
+  let ver = '';
+  if (sk.display_version) {
+    ver = String(sk.display_version).trim();
+  } else {
+    const md = (sk.files && sk.files['SKILL.md']) || '';
+    const fmMatch = String(md).replace(/\r\n/g, '\n').match(/^---\s*\n([\s\S]*?)\n---/);
+    if (fmMatch) {
+      const vMatch = fmMatch[1].match(/^version:\s*["']?v?([^"'\n]+)["']?/im);
+      if (vMatch && vMatch[1]) ver = vMatch[1].trim();
+    }
+  }
+  if (!ver) ver = String(sk.version || 1);
+  ver = ver.replace(/^v/i, '');
+  return `v${ver}`;
 }
 
 function formatShortTime(iso) {
@@ -1160,7 +1197,7 @@ function renderSkillsTable() {
         <strong>/${escapeHtml(name)}</strong>
         ${desc ? `<div class="skill-desc-snippet">${escapeHtml(desc)}</div>` : ''}
       </td>
-      <td><span class="ver-pill">v${ver}</span></td>
+      <td><span class="ver-pill">${escapeHtml(formatSkillVersion(sk))}</span></td>
       <td>${fileCount}</td>
       <td style="color:var(--muted);font-size:11px;white-space:nowrap;">${escapeHtml(formatShortTime(sk.updated_at))}</td>
     </tr>`;
@@ -1190,7 +1227,7 @@ function openSkillViewModal(skillName) {
   if (!sk) return;
   state.viewingSkillName = skillName;
   document.getElementById('skill-view-title').textContent = `/${skillName}`;
-  document.getElementById('skill-view-version').textContent = `v${sk.version || 1}`;
+  document.getElementById('skill-view-version').textContent = formatSkillVersion(sk);
   const files = sk.files || {};
   const fileNames = Object.keys(files).sort();
   const sel = document.getElementById('skill-view-file-select');
@@ -1279,12 +1316,12 @@ function renderSkillsCompareTabs() {
   tabs.innerHTML = conflicts.map((c, idx) => {
     const choice = state.skillResolutions[c.name] || '';
     const dot = choice === 'use_local' ? '🟢' : choice === 'use_remote' ? '🔵' : choice === 'skip' ? '⚪' : '🟠';
-    const lVer = (c.local && c.local.version) || 1;
-    const rVer = (c.remote && c.remote.version) || 1;
+    const lVer = formatSkillVersion(c.local);
+    const rVer = formatSkillVersion(c.remote);
     return `<button class="conflict-tab ${idx === state.activeConflictIdx ? 'active' : ''}" data-idx="${idx}">
       <span class="res-dot">${dot}</span>
       <strong>/${escapeHtml(c.name)}</strong>
-      <span class="ver-tag">v${lVer} ↔ v${rVer}</span>
+      <span class="ver-tag">${escapeHtml(lVer)} ↔ ${escapeHtml(rVer)}</span>
     </button>`;
   }).join('');
 
@@ -1458,10 +1495,10 @@ function renderSkillsDiff() {
   const rFiles = (active.remote && active.remote.files) || {};
   const lText = Object.prototype.hasOwnProperty.call(lFiles, file) ? lFiles[file] : null;
   const rText = Object.prototype.hasOwnProperty.call(rFiles, file) ? rFiles[file] : null;
-  const lVer = (active.local && active.local.version) || 1;
-  const rVer = (active.remote && active.remote.version) || 1;
-  const lLabel = `${escapeHtml(cmp.local_machine || t('localMachineDefault'))} (v${lVer})${lText === null ? t('skillsMissingFile') : ''}`;
-  const rLabel = `${escapeHtml(cmp.remote_machine || t('remoteMachineDefault'))} (v${rVer})${rText === null ? t('skillsMissingFile') : ''}`;
+  const lVer = formatSkillVersion(active.local);
+  const rVer = formatSkillVersion(active.remote);
+  const lLabel = `${escapeHtml(cmp.local_machine || t('localMachineDefault'))} (${escapeHtml(lVer)})${lText === null ? t('skillsMissingFile') : ''}`;
+  const rLabel = `${escapeHtml(cmp.remote_machine || t('remoteMachineDefault'))} (${escapeHtml(rVer)})${rText === null ? t('skillsMissingFile') : ''}`;
 
   if (lText === rText) {
     viewer.innerHTML = `<div class="diff-same-banner">${t('skillsFileIdentical').replace('{file}', escapeHtml(file))}</div>`;
