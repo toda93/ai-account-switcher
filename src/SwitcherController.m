@@ -1,0 +1,3219 @@
+//
+//  SwitcherController.m
+//  AntigravitySwitcher
+//
+
+#import "SwitcherController.h"
+#import <AppKit/AppKit.h>
+#import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <sqlite3.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+#import <ifaddrs.h>
+#import <unistd.h>
+
+static NSString * const kVaultService = @"com.tongdang.AntigravitySwitcher";
+static NSString * const kAntigravityKeychainService = @"gemini";
+static NSString * const kAntigravityKeychainAccount = @"antigravity";
+static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthToken";
+
+@interface SwitcherController ()
+@property (nonatomic, strong) NSString *appSupportDir;
+@property (nonatomic, strong) NSObject *storeLock;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *accessTokenCache;
+@property (nonatomic, assign) int lanSyncSocket;
+@property (nonatomic, assign) BOOL lanSyncRunning;
+@property (nonatomic, assign) NSInteger lanSyncPort;
+@property (nonatomic, strong) NSString *lanSyncPin;
+@property (nonatomic, strong) NSString *lastAutoImportAttemptFp;
+@property (nonatomic, strong) NSTask *cfTunnelTask;
+@property (nonatomic, assign) BOOL cfTunnelRunning;
+@property (nonatomic, strong) NSString *cfTunnelUrl;
+@end
+
+@implementation SwitcherController
+
++ (instancetype)sharedController {
+    static SwitcherController *shared = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        shared = [[SwitcherController alloc] init];
+    });
+    return shared;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _storeLock = [[NSObject alloc] init];
+        _accessTokenCache = [NSMutableDictionary dictionary];
+        _lanSyncSocket = -1;
+        _lanSyncPort = 48721;
+
+        NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+        _appSupportDir = [appSupport stringByAppendingPathComponent:@"AntigravitySwitcher"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:_appSupportDir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    return self;
+}
+
+#pragma mark - File Paths & JSON Store
+
+- (NSString *)accountsFilePath {
+    return [self.appSupportDir stringByAppendingPathComponent:@"accounts.json"];
+}
+
+- (NSString *)settingsFilePath {
+    return [self.appSupportDir stringByAppendingPathComponent:@"settings.json"];
+}
+
+- (NSMutableDictionary *)loadAccountsStoreLocked {
+    NSString *path = [self accountsFilePath];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data) {
+            NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([dict isKindOfClass:[NSDictionary class]]) {
+                NSMutableDictionary *mut = [dict mutableCopy];
+                if (![mut[@"accounts"] isKindOfClass:[NSArray class]]) {
+                    mut[@"accounts"] = [NSMutableArray array];
+                } else {
+                    mut[@"accounts"] = [mut[@"accounts"] mutableCopy];
+                }
+                return mut;
+            }
+        }
+    }
+    return [@{
+        @"current_account_id": [NSNull null],
+        @"accounts": [NSMutableArray array]
+    } mutableCopy];
+}
+
+- (void)saveAccountsStoreLocked:(NSDictionary *)store {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:store options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) {
+        [data writeToFile:[self accountsFilePath] atomically:YES];
+    }
+}
+
+- (NSMutableDictionary *)loadSettingsDict {
+    NSMutableDictionary *defaults = [@{
+        @"ui_locale": @"vi",
+        @"auto_check_quota": @YES,
+        @"auto_check_interval_minutes": @1,
+        @"relaunch_after_switch": @YES,
+        @"launch_at_login": @([self isLaunchAtLoginEnabled]),
+        @"auto_import_new_session": @YES,
+        @"tier_priority": @[@"ultra", @"pro_paid", @"pro_trial", @"free"],
+        @"model_priority": @[@"neon", @"hydrogen"],
+        @"model_mode": @"medium",
+        @"auto_switch_on_exhausted": @YES,
+        @"auto_switch_threshold_percent": @10
+    } mutableCopy];
+
+    NSString *path = [self settingsFilePath];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data) {
+            NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([saved isKindOfClass:[NSDictionary class]]) {
+                [defaults addEntriesFromDictionary:saved];
+            }
+        }
+    }
+    defaults[@"launch_at_login"] = @([self isLaunchAtLoginEnabled]);
+    return defaults;
+}
+
+#pragma mark - macOS Keychain (via /usr/bin/security -A so rebuilds never prompt)
+
+- (BOOL)vaultSaveKey:(NSString *)key value:(NSString *)value {
+    if (!key.length || !value.length) return NO;
+    [self vaultDeleteKey:key];
+
+    NSString *b64 = [[value dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    NSString *payload = [NSString stringWithFormat:@"b64:%@", b64];
+    NSString *script = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w %@ -A\n", kVaultService, key, payload];
+
+    NSTask *add = [[NSTask alloc] init];
+    add.launchPath = @"/usr/bin/security";
+    add.arguments = @[@"-i"];
+    NSPipe *inPipe = [NSPipe pipe];
+    add.standardInput = inPipe;
+    add.standardOutput = [NSPipe pipe];
+    add.standardError = [NSPipe pipe];
+    @try {
+        [add launch];
+        [[inPipe fileHandleForWriting] writeData:[script dataUsingEncoding:NSUTF8StringEncoding]];
+        [[inPipe fileHandleForWriting] closeFile];
+        [add waitUntilExit];
+        return add.terminationStatus == 0;
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+- (NSString *)vaultLoadKey:(NSString *)key {
+    if (!key.length) return nil;
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/security";
+    task.arguments = @[@"find-generic-password", @"-s", kVaultService, @"-a", key, @"-w"];
+    NSPipe *outPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = [NSPipe pipe];
+    @try {
+        [task launch];
+        [task waitUntilExit];
+        if (task.terminationStatus == 0) {
+            NSData *data = [[outPipe fileHandleForReading] readDataToEndOfFile];
+            NSString *raw = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([raw hasPrefix:@"b64:"]) {
+                NSData *dec = [[NSData alloc] initWithBase64EncodedString:[raw substringFromIndex:4] options:0];
+                return dec ? [[NSString alloc] initWithData:dec encoding:NSUTF8StringEncoding] : nil;
+            }
+            return raw.length > 0 ? raw : nil;
+        }
+    } @catch (NSException *e) {}
+    return nil;
+}
+
+- (void)vaultDeleteKey:(NSString *)key {
+    if (!key.length) return;
+    NSTask *del = [[NSTask alloc] init];
+    del.launchPath = @"/usr/bin/security";
+    del.arguments = @[@"delete-generic-password", @"-s", kVaultService, @"-a", key];
+    del.standardOutput = [NSPipe pipe];
+    del.standardError = [NSPipe pipe];
+    @try { [del launch]; [del waitUntilExit]; } @catch (NSException *e) {}
+}
+
+#pragma mark - Helpers (SHA256, ISO8601, JWT)
+
+- (NSString *)tokenFingerprint:(NSString *)token {
+    const char *str = [token UTF8String];
+    if (!str) return @"";
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(str, (CC_LONG)strlen(str), hash);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", hash[i]];
+    }
+    return hex;
+}
+
+- (NSString *)iso8601Now {
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+    return [fmt stringFromDate:[NSDate date]];
+}
+
+- (NSString *)iso8601AfterSeconds:(NSInteger)seconds {
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+    return [fmt stringFromDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+- (NSString *)emailFromJwt:(NSString *)jwt {
+    NSArray *parts = [jwt componentsSeparatedByString:@"."];
+    if (parts.count < 2) return nil;
+    NSMutableString *b64 = [parts[1] mutableCopy];
+    [b64 replaceOccurrencesOfString:@"-" withString:@"+" options:0 range:NSMakeRange(0, b64.length)];
+    [b64 replaceOccurrencesOfString:@"_" withString:@"/" options:0 range:NSMakeRange(0, b64.length)];
+    while (b64.length % 4 != 0) [b64 appendString:@"="];
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+    if (!data) return nil;
+    NSDictionary *claims = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if ([claims isKindOfClass:[NSDictionary class]]) {
+        NSString *email = claims[@"email"];
+        if ([email isKindOfClass:[NSString class]] && email.length > 0) {
+            return [email stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        }
+    }
+    return nil;
+}
+
+#pragma mark - Antigravity Live Session (Keychain + Jetski + SQLite)
+
+- (NSString *)jetskiTokenPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/jetski-standalone-oauth-token"];
+}
+
+- (NSString *)jetskiUnifiedTokenPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/jetski-standalone-oauth-token-unified"];
+}
+
+- (NSString *)unifiedSessionMarkerPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/antigravity-unified-session"];
+}
+
+- (NSString *)generateRandomWriterId {
+    uint8_t buf[32];
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof(buf), buf) != errSecSuccess) {
+        arc4random_buf(buf, sizeof(buf));
+    }
+    NSData *data = [NSData dataWithBytes:buf length:sizeof(buf)];
+    NSMutableString *b64 = [[data base64EncodedStringWithOptions:0] mutableCopy];
+    [b64 replaceOccurrencesOfString:@"+" withString:@"-" options:0 range:NSMakeRange(0, b64.length)];
+    [b64 replaceOccurrencesOfString:@"/" withString:@"_" options:0 range:NSMakeRange(0, b64.length)];
+    [b64 replaceOccurrencesOfString:@"=" withString:@"" options:0 range:NSMakeRange(0, b64.length)];
+    return b64;
+}
+
+- (NSArray<NSArray<NSString *> *> *)antigravityKeychainCandidates {
+    // Antigravity >= 2.42 uses unified keychain entries ("antigravity-unified" / "antigravity-oauth-token-unified"),
+    // older versions use ("gemini", "antigravity").
+    return @[
+        @[@"gemini", @"antigravity-unified"],
+        @[@"antigravity-unified", @"antigravity-oauth-token-unified"],
+        @[@"antigravity-oauth-token-unified", @"antigravity"],
+        @[@"gemini", @"antigravity-oauth-token-unified"],
+        @[@"antigravity", @"antigravity-oauth-token-unified"],
+        @[@"antigravity", @"antigravity-unified"],
+        @[kAntigravityKeychainService, kAntigravityKeychainAccount],
+        @[@"gemini", @"antigravity-oauth-token"],
+        @[@"antigravity-oauth-token", @"antigravity"]
+    ];
+}
+
+- (NSString *)ideStateDbPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Antigravity/User/globalStorage/state.vscdb"];
+}
+
+- (NSString *)readKeychainItemWithService:(NSString *)service account:(NSString *)account {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/security";
+    task.arguments = @[@"find-generic-password", @"-s", service, @"-a", account, @"-w"];
+    NSPipe *outPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = [NSPipe pipe];
+    @try {
+        [task launch];
+        [task waitUntilExit];
+        if (task.terminationStatus == 0) {
+            NSData *data = [[outPipe fileHandleForReading] readDataToEndOfFile];
+            NSString *str = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            return str.length > 0 ? str : nil;
+        }
+    } @catch (NSException *e) {}
+    return nil;
+}
+
+- (BOOL)writeKeychainItemWithService:(NSString *)service account:(NSString *)account secret:(NSString *)secret {
+    if (!secret.length || [secret rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return NO;
+    }
+    NSTask *del = [[NSTask alloc] init];
+    del.launchPath = @"/usr/bin/security";
+    del.arguments = @[@"delete-generic-password", @"-s", service, @"-a", account];
+    del.standardOutput = [NSPipe pipe];
+    del.standardError = [NSPipe pipe];
+    @try { [del launch]; [del waitUntilExit]; } @catch (NSException *e) {}
+
+    NSString *script = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w %@ -A\n", service, account, secret];
+    NSTask *add = [[NSTask alloc] init];
+    add.launchPath = @"/usr/bin/security";
+    add.arguments = @[@"-i"];
+    NSPipe *inPipe = [NSPipe pipe];
+    add.standardInput = inPipe;
+    add.standardOutput = [NSPipe pipe];
+    add.standardError = [NSPipe pipe];
+    @try {
+        [add launch];
+        [[inPipe fileHandleForWriting] writeData:[script dataUsingEncoding:NSUTF8StringEncoding]];
+        [[inPipe fileHandleForWriting] closeFile];
+        [add waitUntilExit];
+        return add.terminationStatus == 0;
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+- (NSDictionary *)decodeKeychainRaw:(NSString *)kc {
+    if (!kc.length) return nil;
+    NSData *jsonData = nil;
+    if ([kc hasPrefix:@"go-keyring-base64:"]) {
+        NSString *b64 = [kc substringFromIndex:[@"go-keyring-base64:" length]];
+        jsonData = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+    } else if ([kc hasPrefix:@"{"]) {
+        jsonData = [kc dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    return [self parseTokenPayloadJson:jsonData];
+}
+
+- (BOOL)writeAntigravityKeychainRaw:(NSString *)secret {
+    // Write to both unified (Antigravity 2.42+) and legacy keychain entries so whichever one Antigravity reads stays in sync.
+    BOOL okUnified = [self writeKeychainItemWithService:@"gemini" account:@"antigravity-unified" secret:secret];
+    BOOL okLegacy = [self writeKeychainItemWithService:kAntigravityKeychainService account:kAntigravityKeychainAccount secret:secret];
+    // Also update any other candidate entry that already exists in Keychain
+    for (NSArray<NSString *> *pair in [self antigravityKeychainCandidates]) {
+        NSString *svc = pair[0];
+        NSString *acc = pair[1];
+        if (([svc isEqualToString:@"gemini"] && ([acc isEqualToString:@"antigravity-unified"] || [acc isEqualToString:kAntigravityKeychainAccount]))) {
+            continue;
+        }
+        if ([self readKeychainItemWithService:svc account:acc].length > 0) {
+            [self writeKeychainItemWithService:svc account:acc secret:secret];
+        }
+    }
+    return okUnified || okLegacy;
+}
+
+- (BOOL)vaultSaveSession:(NSDictionary *)session forAccountId:(NSString *)accountId {
+    if (!accountId.length || ![session[@"refresh_token"] length]) return NO;
+    NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+    clean[@"refresh_token"] = session[@"refresh_token"];
+    if ([session[@"access_token"] length]) clean[@"access_token"] = session[@"access_token"];
+    if ([session[@"expiry"] length]) clean[@"expiry"] = session[@"expiry"];
+    if ([session[@"id_token"] length]) clean[@"id_token"] = session[@"id_token"];
+    if ([session[@"email"] length]) clean[@"email"] = session[@"email"];
+    if ([session[@"writer_id"] length]) clean[@"writer_id"] = session[@"writer_id"];
+    if ([session[@"auth_method"] length]) clean[@"auth_method"] = session[@"auth_method"];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:clean options:0 error:nil];
+    NSString *jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : session[@"refresh_token"];
+    return [self vaultSaveKey:accountId value:jsonStr];
+}
+
+- (NSDictionary *)vaultLoadSessionForAccountId:(NSString *)accountId {
+    NSString *raw = [self vaultLoadKey:accountId];
+    if (!raw.length) return nil;
+    if ([raw hasPrefix:@"{"]) {
+        NSData *data = [raw dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *dict = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([dict isKindOfClass:[NSDictionary class]] && [dict[@"refresh_token"] length]) {
+            return dict;
+        }
+    }
+    return @{@"refresh_token": raw};
+}
+
+- (NSDictionary *)parseTokenPayloadJson:(NSData *)jsonData {
+    if (!jsonData) return nil;
+    NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *token = obj[@"token"];
+    if (![token isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *rt = token[@"refresh_token"];
+    if (![rt isKindOfClass:[NSString class]] || !rt.length) return nil;
+
+    NSString *email = obj[@"id_token_email"];
+    if (!email.length && [obj[@"id_token"] isKindOfClass:[NSString class]]) {
+        email = [self emailFromJwt:obj[@"id_token"]];
+    }
+
+    NSMutableDictionary *res = [NSMutableDictionary dictionary];
+    res[@"refresh_token"] = rt;
+    if ([token[@"access_token"] isKindOfClass:[NSString class]]) res[@"access_token"] = token[@"access_token"];
+    if ([token[@"expiry"] isKindOfClass:[NSString class]]) res[@"expiry"] = token[@"expiry"];
+    if ([obj[@"id_token"] isKindOfClass:[NSString class]]) res[@"id_token"] = obj[@"id_token"];
+    if ([obj[@"writer_id"] isKindOfClass:[NSString class]] && [obj[@"writer_id"] length] > 0) res[@"writer_id"] = obj[@"writer_id"];
+    if ([obj[@"auth_method"] isKindOfClass:[NSString class]] && [obj[@"auth_method"] length] > 0) res[@"auth_method"] = obj[@"auth_method"];
+    if (email.length) res[@"email"] = email;
+    return res;
+}
+
+- (NSDictionary *)readLiveAntigravitySession {
+    // 1. Keychain candidates (unified Antigravity 2.42+ first, then legacy)
+    NSDictionary *bestParsed = nil;
+    NSDate *bestExpiry = [NSDate distantPast];
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+
+    for (NSArray<NSString *> *pair in [self antigravityKeychainCandidates]) {
+        NSString *kc = [self readKeychainItemWithService:pair[0] account:pair[1]];
+        NSDictionary *parsed = [self decodeKeychainRaw:kc];
+        if (!parsed) continue;
+        NSDate *exp = [fmt dateFromString:parsed[@"expiry"] ?: @""] ?: [NSDate distantPast];
+        if (!bestParsed || [exp compare:bestExpiry] == NSOrderedDescending) {
+            bestParsed = parsed;
+            bestExpiry = exp;
+        }
+    }
+
+    // 2. Jetski standalone files (unified + legacy)
+    for (NSString *path in @[[self jetskiUnifiedTokenPath], [self jetskiTokenPath]]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            NSDictionary *parsed = [self parseTokenPayloadJson:data];
+            if (!parsed) continue;
+            NSDate *exp = [fmt dateFromString:parsed[@"expiry"] ?: @""] ?: [NSDate distantPast];
+            if (!bestParsed || [exp compare:bestExpiry] == NSOrderedDescending) {
+                bestParsed = parsed;
+                bestExpiry = exp;
+            }
+        }
+    }
+    // 3. SQLite state.vscdb (reads access_token, refresh_token, expiry, and email from antigravityAuthStatus)
+    NSDictionary *sqliteSess = [self readSqliteSession];
+    if (sqliteSess) {
+        NSDate *exp = [fmt dateFromString:sqliteSess[@"expiry"] ?: @""] ?: [NSDate distantPast];
+        if (!bestParsed || [exp compare:bestExpiry] == NSOrderedDescending) {
+            bestParsed = sqliteSess;
+            bestExpiry = exp;
+        }
+    }
+    return bestParsed;
+}
+
+- (NSString *)buildTokenPayloadJson:(NSString *)accessToken
+                       refreshToken:(NSString *)refreshToken
+                             expiry:(NSString *)expiry
+                            idToken:(NSString *)idToken
+                              email:(NSString *)email
+                           writerId:(NSString *)writerId
+                         authMethod:(NSString *)authMethod
+                            unified:(BOOL)unified {
+    NSMutableDictionary *payload = [@{
+        @"token": @{
+            @"access_token": accessToken ?: @"",
+            @"token_type": @"Bearer",
+            @"refresh_token": refreshToken ?: @"",
+            @"expiry": expiry ?: [self iso8601AfterSeconds:3600]
+        },
+        @"auth_method": authMethod.length > 0 ? authMethod : @"consumer",
+        @"aicode_scope_sign_out_attempted_at": @((long)[[NSDate date] timeIntervalSince1970])
+    } mutableCopy];
+    if (unified) {
+        payload[@"unified"] = @YES;
+    }
+    if (email.length > 0) {
+        payload[@"id_token_email"] = email;
+    }
+    if (writerId.length > 0) {
+        payload[@"writer_id"] = writerId;
+    }
+    if (idToken.length > 0) {
+        payload[@"id_token"] = idToken;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+#pragma mark - SQLite & Protobuf Helpers
+
+- (NSData *)encodeVarint:(uint64_t)value {
+    NSMutableData *data = [NSMutableData data];
+    while (YES) {
+        uint8_t byte = (uint8_t)(value & 0x7f);
+        value >>= 7;
+        if (value != 0) byte |= 0x80;
+        [data appendBytes:&byte length:1];
+        if (value == 0) break;
+    }
+    return data;
+}
+
+- (NSData *)encodeLenDelimField:(uint32_t)fieldNumber bytes:(NSData *)bytes {
+    NSMutableData *out = [NSMutableData data];
+    [out appendData:[self encodeVarint:((uint64_t)fieldNumber << 3) | 2]];
+    [out appendData:[self encodeVarint:(uint64_t)bytes.length]];
+    [out appendData:bytes];
+    return out;
+}
+
+- (NSString *)encodeSqliteTokenValue:(NSString *)accessToken refreshToken:(NSString *)refreshToken expiry:(NSString *)expiry {
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+    NSDate *dt = [fmt dateFromString:expiry ?: @""];
+    int64_t expirySecs = dt ? (int64_t)[dt timeIntervalSince1970] : 0;
+
+    NSMutableData *timestamp = [NSMutableData data];
+    [timestamp appendData:[self encodeVarint:(1 << 3)]];
+    [timestamp appendData:[self encodeVarint:(uint64_t)expirySecs]];
+
+    NSMutableData *oauthInfo = [NSMutableData data];
+    [oauthInfo appendData:[self encodeLenDelimField:1 bytes:[accessToken ?: @"" dataUsingEncoding:NSUTF8StringEncoding]]];
+    [oauthInfo appendData:[self encodeLenDelimField:2 bytes:[@"Bearer" dataUsingEncoding:NSUTF8StringEncoding]]];
+    [oauthInfo appendData:[self encodeLenDelimField:3 bytes:[refreshToken ?: @"" dataUsingEncoding:NSUTF8StringEncoding]]];
+    [oauthInfo appendData:[self encodeLenDelimField:4 bytes:timestamp]];
+
+    NSString *b64Payload = [oauthInfo base64EncodedStringWithOptions:0];
+    NSData *row = [self encodeLenDelimField:1 bytes:[b64Payload dataUsingEncoding:NSUTF8StringEncoding]];
+
+    NSMutableData *entry = [NSMutableData data];
+    [entry appendData:[self encodeLenDelimField:1 bytes:[@"oauthTokenInfoSentinelKey" dataUsingEncoding:NSUTF8StringEncoding]]];
+    [entry appendData:[self encodeLenDelimField:2 bytes:row]];
+
+    NSData *topic = [self encodeLenDelimField:1 bytes:entry];
+    return [topic base64EncodedStringWithOptions:0];
+}
+
+- (BOOL)readVarintFrom:(const uint8_t *)bytes length:(NSUInteger)len offset:(NSUInteger *)offset outValue:(uint64_t *)outVal {
+    uint64_t val = 0;
+    int shift = 0;
+    while (*offset < len && shift < 64) {
+        uint8_t b = bytes[(*offset)++];
+        val |= (uint64_t)(b & 0x7f) << shift;
+        if (b < 0x80) {
+            *outVal = val;
+            return YES;
+        }
+        shift += 7;
+    }
+    return NO;
+}
+
+- (NSData *)protobufField:(uint32_t)targetField fromData:(NSData *)data {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger len = data.length;
+    NSUInteger offset = 0;
+    while (offset < len) {
+        uint64_t tag = 0;
+        if (![self readVarintFrom:bytes length:len offset:&offset outValue:&tag]) return nil;
+        uint32_t fieldNum = (uint32_t)(tag >> 3);
+        uint8_t wireType = (uint8_t)(tag & 7);
+        if (wireType == 0) {
+            uint64_t dummy = 0;
+            if (![self readVarintFrom:bytes length:len offset:&offset outValue:&dummy]) return nil;
+        } else if (wireType == 2) {
+            uint64_t fieldLen = 0;
+            if (![self readVarintFrom:bytes length:len offset:&offset outValue:&fieldLen]) return nil;
+            if (offset + fieldLen > len) return nil;
+            if (fieldNum == targetField) {
+                return [NSData dataWithBytes:bytes + offset length:(NSUInteger)fieldLen];
+            }
+            offset += (NSUInteger)fieldLen;
+        } else {
+            return nil;
+        }
+    }
+    return nil;
+}
+
+- (NSDictionary *)readSqliteSession {
+    NSString *dbPath = [self ideStateDbPath];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:dbPath]) return nil;
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2([dbPath UTF8String], &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return nil;
+    }
+
+    NSString *encoded = nil;
+    NSString *authStatusJson = nil;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM ItemTable WHERE key = ?", -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, [kSqliteOAuthKey UTF8String], -1, SQLITE_STATIC);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *text = sqlite3_column_text(stmt, 0);
+            if (text) encoded = [NSString stringWithUTF8String:(const char *)text];
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (sqlite3_prepare_v2(db, "SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'", -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *text = sqlite3_column_text(stmt, 0);
+            if (text) authStatusJson = [NSString stringWithUTF8String:(const char *)text];
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+
+    if (!encoded.length) return nil;
+    NSData *topic = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    NSData *entry = [self protobufField:1 fromData:topic];
+    NSData *row = [self protobufField:2 fromData:entry];
+    NSData *payloadB64Data = [self protobufField:1 fromData:row];
+    if (!payloadB64Data) return nil;
+    NSString *payloadB64 = [[NSString alloc] initWithData:payloadB64Data encoding:NSUTF8StringEncoding];
+    NSData *oauthInfo = [[NSData alloc] initWithBase64EncodedString:payloadB64 options:0];
+    NSData *atData = [self protobufField:1 fromData:oauthInfo];
+    NSData *rtData = [self protobufField:3 fromData:oauthInfo];
+    NSString *rt = rtData ? [[NSString alloc] initWithData:rtData encoding:NSUTF8StringEncoding] : nil;
+    if (!rt.length) return nil;
+
+    NSMutableDictionary *res = [NSMutableDictionary dictionary];
+    res[@"refresh_token"] = rt;
+    if (atData.length) {
+        NSString *at = [[NSString alloc] initWithData:atData encoding:NSUTF8StringEncoding];
+        if (at.length) res[@"access_token"] = at;
+    }
+    NSData *tsData = [self protobufField:4 fromData:oauthInfo];
+    if (tsData.length) {
+        const uint8_t *tsBytes = tsData.bytes;
+        NSUInteger off = 0;
+        uint64_t tag = 0, secs = 0;
+        if ([self readVarintFrom:tsBytes length:tsData.length offset:&off outValue:&tag] && (tag >> 3) == 1 &&
+            [self readVarintFrom:tsBytes length:tsData.length offset:&off outValue:&secs] && secs > 0) {
+            NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+            res[@"expiry"] = [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)secs]];
+        }
+    }
+    if (authStatusJson.length) {
+        NSDictionary *statusObj = [NSJSONSerialization JSONObjectWithData:[authStatusJson dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if ([statusObj isKindOfClass:[NSDictionary class]]) {
+            NSString *em = statusObj[@"email"];
+            if ([em isKindOfClass:[NSString class]] && em.length > 0) {
+                res[@"email"] = [em stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            }
+        }
+    }
+    return res;
+}
+
+- (BOOL)writeSqliteTokenValue:(NSString *)encoded {
+    NSString *dbPath = [self ideStateDbPath];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:dbPath]) return YES; // Not installed / no DB yet
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open([dbPath UTF8String], &db) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return NO;
+    }
+    sqlite3_busy_timeout(db, 3000);
+    sqlite3_stmt *stmt = NULL;
+    BOOL ok = NO;
+    if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, [kSqliteOAuthKey UTF8String], -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, [encoded UTF8String], -1, SQLITE_TRANSIENT);
+        ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return ok;
+}
+
+#pragma mark - Process Management (Antigravity.app)
+
+- (BOOL)isAntigravityRunning {
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        NSString *bundlePath = app.bundleURL.path ?: @"";
+        if ([bundlePath containsString:@"Antigravity.app"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)isLanguageServerRunning {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/pgrep";
+    task.arguments = @[@"-f", @"/Applications/Antigravity.app/Contents/Resources/bin/language_server"];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    @try {
+        [task launch];
+        [task waitUntilExit];
+        return task.terminationStatus == 0;
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+- (BOOL)quitAntigravityIfRunning {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/osascript";
+    task.arguments = @[@"-e", @"if application \"Antigravity\" is running then quit app \"Antigravity\""];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    @try { [task launch]; [task waitUntilExit]; } @catch (NSException *e) {}
+
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6.0];
+    while ([[NSDate date] compare:deadline] == NSOrderedAscending) {
+        if (![self isAntigravityRunning]) break;
+        [NSThread sleepForTimeInterval:0.25];
+    }
+    if ([self isAntigravityRunning]) {
+        return NO;
+    }
+
+    // Ensure child language_server process has exited before modifying Keychain/token files
+    NSDate *lsSoftDeadline = [NSDate dateWithTimeIntervalSinceNow:1.5];
+    while ([[NSDate date] compare:lsSoftDeadline] == NSOrderedAscending) {
+        if (![self isLanguageServerRunning]) return YES;
+        [NSThread sleepForTimeInterval:0.2];
+    }
+    if ([self isLanguageServerRunning]) {
+        NSTask *killTask = [[NSTask alloc] init];
+        killTask.launchPath = @"/usr/bin/pkill";
+        killTask.arguments = @[@"-TERM", @"-f", @"/Applications/Antigravity.app/Contents/Resources/bin/language_server"];
+        killTask.standardOutput = [NSPipe pipe];
+        killTask.standardError = [NSPipe pipe];
+        @try { [killTask launch]; [killTask waitUntilExit]; } @catch (NSException *e) {}
+
+        NSDate *lsHardDeadline = [NSDate dateWithTimeIntervalSinceNow:1.5];
+        while ([[NSDate date] compare:lsHardDeadline] == NSOrderedAscending) {
+            if (![self isLanguageServerRunning]) return YES;
+            [NSThread sleepForTimeInterval:0.2];
+        }
+    }
+    return YES;
+}
+
+- (NSDictionary *)relaunchAntigravity {
+    NSString *target = @"/Applications/Antigravity.app";
+    if (![[NSFileManager defaultManager] fileExistsAtPath:target]) {
+        return @{@"success": @NO, @"error": @"Antigravity.app not found in /Applications."};
+    }
+
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/open";
+    task.arguments = @[target];
+    NSMutableDictionary *env = [[NSProcessInfo processInfo].environment mutableCopy];
+    for (NSString *key in [env allKeys]) {
+        if ([key hasPrefix:@"ELECTRON_"] || [key hasPrefix:@"VSCODE_"] || [key hasPrefix:@"ANTIGRAVITY_"] || [key hasPrefix:@"JETSKI_"] || [key hasPrefix:@"AGY_"]) {
+            [env removeObjectForKey:key];
+        }
+    }
+    task.environment = env;
+    @try {
+        [task launch];
+        [task waitUntilExit];
+        return @{@"success": @(task.terminationStatus == 0)};
+    } @catch (NSException *e) {
+        return @{@"success": @NO, @"error": e.reason ?: @"Failed to launch Antigravity"};
+    }
+}
+
+#pragma mark - Synchronous HTTP Helpers (NSURLSession)
+
+- (NSDictionary *)syncHttpRequest:(NSURLRequest *)request error:(NSString **)outError {
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSData *respData = nil;
+    __block NSHTTPURLResponse *httpResp = nil;
+    __block NSError *reqErr = nil;
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 20.0;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        respData = data;
+        httpResp = (NSHTTPURLResponse *)response;
+        reqErr = error;
+        dispatch_semaphore_signal(sem);
+    }] resume];
+
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(22 * NSEC_PER_SEC)));
+    [session invalidateAndCancel];
+
+    if (reqErr) {
+        if (outError) *outError = reqErr.localizedDescription;
+        return nil;
+    }
+    NSInteger status = httpResp ? httpResp.statusCode : 0;
+    NSDictionary *json = respData ? [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil] : nil;
+    NSString *bodyText = respData ? [[NSString alloc] initWithData:respData encoding:NSUTF8StringEncoding] : @"";
+    return @{
+        @"status": @(status),
+        @"json": json ?: [NSNull null],
+        @"body": bodyText ?: @""
+    };
+}
+
+- (NSDictionary *)refreshAccessToken:(NSString *)refreshToken error:(NSString **)outError needsRelogin:(BOOL *)outRelogin {
+    if (outRelogin) *outRelogin = NO;
+    NSString *fp = [self tokenFingerprint:refreshToken];
+    NSDictionary *cached = self.accessTokenCache[fp];
+    if (cached && [cached[@"expires_at"] compare:[NSDate dateWithTimeIntervalSinceNow:60]] == NSOrderedDescending) {
+        return cached;
+    }
+
+    NSDictionary *live = [self readLiveAntigravitySession];
+    if (live[@"refresh_token"] && [[self tokenFingerprint:live[@"refresh_token"]] isEqualToString:fp] && [live[@"access_token"] length] > 0) {
+        NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+        NSDate *expDate = [fmt dateFromString:live[@"expiry"] ?: @""] ?: [NSDate dateWithTimeIntervalSinceNow:1800];
+        if ([expDate compare:[NSDate dateWithTimeIntervalSinceNow:60]] == NSOrderedDescending) {
+            NSDictionary *liveSession = @{
+                @"access_token": live[@"access_token"],
+                @"refresh_token": live[@"refresh_token"],
+                @"expiry": live[@"expiry"] ?: [self iso8601AfterSeconds:1800],
+                @"expires_at": expDate,
+                @"id_token": live[@"id_token"] ?: @""
+            };
+            self.accessTokenCache[fp] = liveSession;
+            return liveSession;
+        }
+    }
+
+    if (outError) *outError = @"Phiên của tài khoản này đang chờ Antigravity làm mới (chỉ làm mới được tài khoản đang mở).";
+    return nil;
+}
+
+- (NSString *)fetchUserEmailWithAccessToken:(NSString *)accessToken error:(NSString **)outError {
+    NSURL *url = [NSURL URLWithString:@"https://www.googleapis.com/oauth2/v2/userinfo"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    [req setValue:[NSString stringWithFormat:@"Bearer %@", accessToken] forHTTPHeaderField:@"Authorization"];
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    NSString *email = json[@"email"];
+    if ([email isKindOfClass:[NSString class]] && email.length > 0) {
+        return [email stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if (outError) *outError = httpErr ?: @"Could not fetch user email from Google.";
+    return nil;
+}
+
+- (NSString *)antigravityUserAgent {
+    NSString *cliVer = @"1.5.23";
+    NSString *verFile = [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/bin/agy.version.json"];
+    NSData *vData = [NSData dataWithContentsOfFile:verFile];
+    if (vData) {
+        NSDictionary *vJson = [NSJSONSerialization JSONObjectWithData:vData options:0 error:nil];
+        if ([vJson[@"version"] isKindOfClass:[NSString class]] && [vJson[@"version"] length] > 0) {
+            cliVer = vJson[@"version"];
+        }
+    }
+#if defined(__arm64__) || defined(__aarch64__)
+    NSString *arch = @"arm64";
+#else
+    NSString *arch = @"x86_64";
+#endif
+    return [NSString stringWithFormat:@"antigravity/cli/%@ (aidev_client; os_type=darwin; arch=%@; cl=1035033525; auth_method=consumer)", cliVer, arch];
+}
+
+- (NSString *)antigravityClientVersion {
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:@"/Applications/Antigravity.app/Contents/Info.plist"];
+    NSString *ver = plist[@"CFBundleShortVersionString"];
+    return ([ver isKindOfClass:[NSString class]] && ver.length > 0) ? ver : @"2.37.0";
+}
+
+- (NSDictionary *)postCloudCode:(NSArray<NSString *> *)endpoints accessToken:(NSString *)accessToken body:(NSDictionary *)body outError:(NSString **)outError {
+    NSData *bodyData = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
+    NSString *ua = [self antigravityUserAgent];
+    NSString *lastErr = @"No response";
+    for (NSString *endpoint in endpoints) {
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:endpoint]];
+        req.HTTPMethod = @"POST";
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", accessToken] forHTTPHeaderField:@"Authorization"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [req setValue:ua forHTTPHeaderField:@"User-Agent"];
+        req.HTTPBody = bodyData;
+
+        NSString *httpErr = nil;
+        NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+        if (!resp) {
+            lastErr = httpErr ?: @"Network error";
+            continue;
+        }
+        NSInteger status = [resp[@"status"] integerValue];
+        if (status >= 200 && status < 300 && [resp[@"json"] isKindOfClass:[NSDictionary class]]) {
+            return resp[@"json"];
+        }
+        lastErr = [NSString stringWithFormat:@"HTTP %ld", (long)status];
+    }
+    if (outError) *outError = lastErr;
+    return nil;
+}
+
+- (NSDictionary *)fetchQuotaSnapshot:(NSString *)accessToken {
+    NSArray *tierHosts = @[
+        @"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+        @"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
+        @"https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+    ];
+    NSArray *catalogHosts = @[
+        @"https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+        @"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
+        @"https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
+    ];
+    NSArray *summaryHosts = @[
+        @"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+        @"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
+        @"https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+    ];
+
+    NSDictionary *assistBody = @{
+        @"metadata": @{
+            @"ideName": @"antigravity",
+            @"ideType": @"ANTIGRAVITY",
+            @"ideVersion": [self antigravityClientVersion]
+        }
+    };
+    NSString *assistErr = nil;
+    NSDictionary *assistJson = [self postCloudCode:tierHosts accessToken:accessToken body:assistBody outError:&assistErr];
+
+    NSString *tier = nil;
+    NSString *projectId = nil;
+    if (assistJson) {
+        if ([assistJson[@"paidTier"][@"id"] isKindOfClass:[NSString class]]) {
+            tier = assistJson[@"paidTier"][@"id"];
+        } else if ([assistJson[@"currentTier"][@"id"] isKindOfClass:[NSString class]]) {
+            tier = assistJson[@"currentTier"][@"id"];
+        }
+        if ([assistJson[@"cloudaicompanionProject"] isKindOfClass:[NSString class]]) {
+            projectId = assistJson[@"cloudaicompanionProject"];
+        } else if ([assistJson[@"cloudaicompanionProject"] isKindOfClass:[NSDictionary class]]) {
+            projectId = assistJson[@"cloudaicompanionProject"][@"id"];
+        }
+    }
+
+    NSDictionary *modelReq = projectId.length ? @{@"project": projectId} : @{};
+    NSString *catalogErr = nil;
+    NSDictionary *catalogJson = [self postCloudCode:catalogHosts accessToken:accessToken body:modelReq outError:&catalogErr];
+    if (projectId.length > 0 && (!catalogJson || ![catalogJson[@"models"] isKindOfClass:[NSDictionary class]] || [catalogJson[@"models"] count] == 0)) {
+        NSString *retryErr = nil;
+        NSDictionary *retryCatalog = [self postCloudCode:catalogHosts accessToken:accessToken body:@{} outError:&retryErr];
+        if (retryCatalog && [retryCatalog[@"models"] isKindOfClass:[NSDictionary class]] && [retryCatalog[@"models"] count] > 0) {
+            catalogJson = retryCatalog;
+            catalogErr = nil;
+        } else if (retryErr && !catalogErr) {
+            catalogErr = retryErr;
+        }
+    }
+
+    NSString *summaryErr = nil;
+    NSDictionary *summaryJson = [self postCloudCode:summaryHosts accessToken:accessToken body:modelReq outError:&summaryErr];
+    if (projectId.length > 0 && (!summaryJson || ![summaryJson[@"groups"] isKindOfClass:[NSArray class]] || [summaryJson[@"groups"] count] == 0)) {
+        NSString *retryErr = nil;
+        NSDictionary *retrySummary = [self postCloudCode:summaryHosts accessToken:accessToken body:@{} outError:&retryErr];
+        if (retrySummary && [retrySummary[@"groups"] isKindOfClass:[NSArray class]] && [retrySummary[@"groups"] count] > 0) {
+            summaryJson = retrySummary;
+            summaryErr = nil;
+        } else if (retryErr && !summaryErr) {
+            summaryErr = retryErr;
+        }
+    }
+
+    NSMutableArray *preferredOrder = [NSMutableArray array];
+    NSArray *sorts = [catalogJson[@"agentModelSorts"] isKindOfClass:[NSArray class]] ? catalogJson[@"agentModelSorts"] : @[];
+    for (NSDictionary *sortObj in sorts) {
+        NSArray *groups = [sortObj[@"groups"] isKindOfClass:[NSArray class]] ? sortObj[@"groups"] : @[];
+        for (NSDictionary *grp in groups) {
+            NSArray *mids = [grp[@"modelIds"] isKindOfClass:[NSArray class]] ? grp[@"modelIds"] : @[];
+            for (NSString *mid in mids) {
+                if ([mid isKindOfClass:[NSString class]]) [preferredOrder addObject:mid];
+            }
+        }
+    }
+
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *groupedByBaseName = [NSMutableDictionary dictionary];
+    NSDictionary *models = [catalogJson[@"models"] isKindOfClass:[NSDictionary class]] ? catalogJson[@"models"] : nil;
+    if (models) {
+        NSArray *suffixes = @[@" (High)", @" (Medium)", @" (Low)", @" (XHigh)", @" (Extra High)", @" (Max)", @" (Minimal)"];
+        for (NSString *modelId in models) {
+            NSString *lowerId = [modelId lowercaseString];
+            if ([lowerId hasPrefix:@"tab_"] || [lowerId hasPrefix:@"chat_"] ||
+                [lowerId hasSuffix:@"-sonar"] || [lowerId hasSuffix:@"-tiered"] || [lowerId hasSuffix:@"-disabled"]) {
+                continue;
+            }
+            NSDictionary *m = models[modelId];
+            if (![m isKindOfClass:[NSDictionary class]]) continue;
+            if ([m[@"disabled"] boolValue]) continue;
+            if (preferredOrder.count > 0 && ![preferredOrder containsObject:modelId] && ![m[@"recommended"] boolValue]) {
+                continue;
+            }
+
+            NSDictionary *qi = [m[@"quotaInfo"] isKindOfClass:[NSDictionary class]] ? m[@"quotaInfo"] : nil;
+            NSNumber *remFrac = qi ? qi[@"remainingFraction"] : nil;
+            NSString *resetAt = (qi && [qi[@"resetTime"] isKindOfClass:[NSString class]]) ? qi[@"resetTime"] : @"";
+            BOOL hasCatalogQuota = ([remFrac isKindOfClass:[NSNumber class]] || resetAt.length > 0);
+            if (!hasCatalogQuota && ![summaryJson[@"groups"] isKindOfClass:[NSArray class]]) {
+                continue;
+            }
+
+            NSInteger pct = hasCatalogQuota
+                ? ([remFrac isKindOfClass:[NSNumber class]] ? (NSInteger)llround([remFrac doubleValue] * 100.0) : 0)
+                : 100;
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+
+            NSString *rawName = [m[@"displayName"] isKindOfClass:[NSString class]] ? m[@"displayName"] : modelId;
+            NSString *baseName = rawName;
+            for (NSString *suf in suffixes) {
+                if ([baseName hasSuffix:suf]) {
+                    baseName = [baseName substringToIndex:baseName.length - suf.length];
+                    break;
+                }
+            }
+
+            NSUInteger sortIdx = [preferredOrder indexOfObject:modelId];
+            NSInteger rank = (sortIdx != NSNotFound) ? (NSInteger)sortIdx : ([m[@"recommended"] boolValue] ? 900 : 1000);
+
+            NSMutableDictionary *existing = groupedByBaseName[baseName];
+            if (!existing) {
+                groupedByBaseName[baseName] = [@{
+                    @"model_id": modelId,
+                    @"model_name": baseName,
+                    @"window": @"5h",
+                    @"percent_remaining": @(pct),
+                    @"reset_at": resetAt,
+                    @"sort_rank": @(rank),
+                    @"has_catalog_quota": @(hasCatalogQuota)
+                } mutableCopy];
+            } else {
+                if (rank < [existing[@"sort_rank"] integerValue]) {
+                    existing[@"sort_rank"] = @(rank);
+                }
+                if (hasCatalogQuota && ![existing[@"has_catalog_quota"] boolValue]) {
+                    existing[@"percent_remaining"] = @(pct);
+                    existing[@"reset_at"] = resetAt;
+                    existing[@"has_catalog_quota"] = @YES;
+                }
+            }
+        }
+    }
+
+    NSMutableArray *quotaRows = [[groupedByBaseName allValues] mutableCopy];
+
+    // Overlay live pool/model quotas from retrieveUserQuotaSummary (fixes Claude/3rd-party showing 100% in catalog)
+    NSArray *summaryGroups = [summaryJson[@"groups"] isKindOfClass:[NSArray class]] ? summaryJson[@"groups"] : @[];
+    for (NSDictionary *grp in summaryGroups) {
+        if (![grp isKindOfClass:[NSDictionary class]]) continue;
+        NSString *gName = [grp[@"displayName"] isKindOfClass:[NSString class]] ? [grp[@"displayName"] lowercaseString] : @"";
+        NSString *gDesc = [grp[@"description"] isKindOfClass:[NSString class]] ? [grp[@"description"] lowercaseString] : @"";
+        NSArray *buckets = [grp[@"buckets"] isKindOfClass:[NSArray class]] ? grp[@"buckets"] : @[];
+        NSDictionary *limitingBucket = nil;
+        NSInteger limitingPct = 101;
+        for (NSDictionary *b in buckets) {
+            if (![b isKindOfClass:[NSDictionary class]] || [b[@"disabled"] boolValue]) continue;
+            if (b[@"remainingFraction"] == nil && ![b[@"resetTime"] length]) continue;
+            NSNumber *rf = b[@"remainingFraction"];
+            NSInteger pct = [rf isKindOfClass:[NSNumber class]] ? (NSInteger)llround([rf doubleValue] * 100.0) : 0;
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            if (!limitingBucket || pct < limitingPct) {
+                limitingPct = pct;
+                limitingBucket = b;
+            }
+        }
+        if (!limitingBucket) continue;
+        NSInteger bPct = limitingPct;
+        NSString *bReset = [limitingBucket[@"resetTime"] isKindOfClass:[NSString class]] ? limitingBucket[@"resetTime"] : @"";
+
+        BOOL isThirdPartyGroup = ([gName containsString:@"claude"] || [gName containsString:@"gpt"] || [gDesc containsString:@"claude"]);
+        BOOL isGeminiGroup = ([gName containsString:@"gemini"] || [gDesc containsString:@"gemini"]);
+        BOOL isGenericGroup = ([gName containsString:@"all model"] || [gName isEqualToString:@"all"] || [gName isEqualToString:@"quota"]);
+        BOOL matchedAnyRow = NO;
+
+        for (NSMutableDictionary *row in quotaRows) {
+            NSString *rName = [row[@"model_name"] lowercaseString];
+            NSString *rId = [row[@"model_id"] lowercaseString];
+            BOOL matchesDesc = (gDesc.length > 0 && [gDesc containsString:rName]);
+            BOOL matchesPool = (isThirdPartyGroup && ([rName containsString:@"claude"] || [rName containsString:@"gpt"] || [rId containsString:@"claude"])) ||
+                               (isGeminiGroup && ([rName containsString:@"gemini"] || [rName containsString:@"orchestrator"] || [rId containsString:@"gemini"]));
+            if (matchesDesc || matchesPool || isGenericGroup) {
+                matchedAnyRow = YES;
+                NSInteger curPct = [row[@"percent_remaining"] integerValue];
+                BOOL hadCatalogQuota = [row[@"has_catalog_quota"] boolValue];
+                if (!hadCatalogQuota || bPct < curPct || isThirdPartyGroup) {
+                    row[@"percent_remaining"] = @(bPct);
+                    if (bReset.length > 0) {
+                        row[@"reset_at"] = bReset;
+                    }
+                }
+                row[@"matched_summary"] = @YES;
+            }
+        }
+
+        if (!matchedAnyRow) {
+            NSString *displayTitle = ([grp[@"displayName"] isKindOfClass:[NSString class]] && [grp[@"displayName"] length] > 0)
+                ? grp[@"displayName"]
+                : @"Quota";
+            [quotaRows addObject:[@{
+                @"model_id": gName.length > 0 ? gName : @"quota",
+                @"model_name": displayTitle,
+                @"window": @"5h",
+                @"percent_remaining": @(bPct),
+                @"reset_at": bReset,
+                @"sort_rank": @(500),
+                @"has_catalog_quota": @NO,
+                @"matched_summary": @YES
+            } mutableCopy]];
+        }
+    }
+
+    // Drop models that had neither catalog quotaInfo nor a matching summary group, and clean temporary flags
+    NSMutableArray *filteredRows = [NSMutableArray array];
+    for (NSMutableDictionary *row in quotaRows) {
+        BOOL keep = [row[@"has_catalog_quota"] boolValue] || [row[@"matched_summary"] boolValue];
+        if (!keep) continue;
+        [row removeObjectForKey:@"has_catalog_quota"];
+        [row removeObjectForKey:@"matched_summary"];
+        [filteredRows addObject:row];
+    }
+    quotaRows = filteredRows;
+
+    [quotaRows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSComparisonResult r = [a[@"sort_rank"] compare:b[@"sort_rank"]];
+        if (r != NSOrderedSame) return r;
+        return [a[@"model_name"] compare:b[@"model_name"]];
+    }];
+
+    BOOL gotQuota = (quotaRows.count > 0);
+    return @{
+        @"success": @(gotQuota),
+        @"error": gotQuota ? @"" : (catalogErr ?: summaryErr ?: assistErr ?: @"Empty quota response from Google"),
+        @"tier": tier ?: [NSNull null],
+        @"quota": quotaRows
+    };
+}
+
+#pragma mark - Tier & Model Priority Engine
+
+- (NSString *)classifyAccountTierKey:(NSDictionary *)acc {
+    NSString *override = [acc[@"tier_override"] isKindOfClass:[NSString class]] ? [acc[@"tier_override"] lowercaseString] : @"";
+    if (override.length > 0 && ![override isEqualToString:@"auto"]) {
+        return override;
+    }
+    NSString *tier = [acc[@"tier"] isKindOfClass:[NSString class]] ? [acc[@"tier"] lowercaseString] : @"";
+    NSString *label = [acc[@"label"] isKindOfClass:[NSString class]] ? [acc[@"label"] lowercaseString] : @"";
+    if ([tier containsString:@"ultra"] || [tier containsString:@"helium"] || [label containsString:@"ultra"]) {
+        return @"ultra";
+    }
+    if ([tier containsString:@"trial"] || [label containsString:@"trial"]) {
+        return @"pro_trial";
+    }
+    if ([tier containsString:@"pro"] || [tier containsString:@"paid"] || [tier containsString:@"premium"] || [tier containsString:@"advanced"]) {
+        return @"pro_paid";
+    }
+    return @"free";
+}
+
+- (NSInteger)effectivePercentForQuotaRow:(NSDictionary *)q now:(NSDate *)now formatter:(NSISO8601DateFormatter *)fmt {
+    NSInteger pct = [q[@"percent_remaining"] integerValue];
+    NSString *resetAt = [q[@"reset_at"] isKindOfClass:[NSString class]] ? q[@"reset_at"] : @"";
+    if (resetAt.length > 0) {
+        NSDate *resetDate = [fmt dateFromString:resetAt];
+        if (resetDate && [resetDate compare:now] != NSOrderedDescending) {
+            return 100;
+        }
+    }
+    return pct;
+}
+
+- (NSDictionary *)bestModelForAccount:(NSDictionary *)acc modelPriority:(NSArray<NSString *> *)modelPriority minPercent:(NSInteger)minPercent {
+    NSArray *quota = [acc[@"quota"] isKindOfClass:[NSArray class]] ? acc[@"quota"] : @[];
+    if (quota.count == 0) {
+        return @{@"has_quota": @YES, @"unknown": @YES};
+    }
+
+    NSDate *now = [NSDate date];
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+    BOOL foundPriorityModel = NO;
+    for (NSInteger pIdx = 0; pIdx < (NSInteger)modelPriority.count; pIdx++) {
+        NSString *kw = [modelPriority[pIdx] lowercaseString];
+        if (!kw.length) continue;
+        NSDictionary *bestMatch = nil;
+        NSInteger bestPct = -1;
+        for (NSDictionary *q in quota) {
+            NSString *mName = [q[@"model_name"] isKindOfClass:[NSString class]] ? [q[@"model_name"] lowercaseString] : @"";
+            NSString *mId = [q[@"model_id"] isKindOfClass:[NSString class]] ? [q[@"model_id"] lowercaseString] : @"";
+            if ([mName containsString:kw] || [mId containsString:kw]) {
+                foundPriorityModel = YES;
+                NSInteger pct = [self effectivePercentForQuotaRow:q now:now formatter:fmt];
+                if (pct > minPercent && pct > bestPct) {
+                    bestPct = pct;
+                    bestMatch = q;
+                }
+            }
+        }
+        if (bestMatch) {
+            return @{
+                @"has_quota": @YES,
+                @"priority_index": @(pIdx),
+                @"model_name": bestMatch[@"model_name"] ?: kw,
+                @"percent_remaining": @(bestPct)
+            };
+        }
+    }
+
+    if (foundPriorityModel) {
+        return @{@"has_quota": @NO};
+    }
+
+    // Fallback: only if account has none of the priority models
+    NSDictionary *fallback = nil;
+    NSInteger fallbackPct = -1;
+    for (NSDictionary *q in quota) {
+        NSInteger pct = [self effectivePercentForQuotaRow:q now:now formatter:fmt];
+        if (pct > minPercent && pct > fallbackPct) {
+            fallbackPct = pct;
+            fallback = q;
+        }
+    }
+    if (fallback) {
+        return @{
+            @"has_quota": @YES,
+            @"priority_index": @(modelPriority.count),
+            @"model_name": fallback[@"model_name"] ?: @"",
+            @"percent_remaining": @(fallbackPct)
+        };
+    }
+
+    return @{@"has_quota": @NO};
+}
+
+- (NSInteger)accountPriority:(NSDictionary *)acc {
+    NSNumber *p = acc[@"priority"];
+    if ([p isKindOfClass:[NSNumber class]]) {
+        NSInteger val = [p integerValue];
+        if (val >= 1 && val <= 5) return val;
+    }
+    return 3; // Normal default
+}
+
+- (NSDictionary *)evaluatePriorityRecommendationWithStore:(NSDictionary *)store {
+    NSDictionary *settings = [self loadSettingsDict];
+    NSArray *tierPriority = [settings[@"tier_priority"] isKindOfClass:[NSArray class]] ? settings[@"tier_priority"] : @[@"ultra", @"pro_paid", @"pro_trial", @"free"];
+    NSArray *modelPriority = [settings[@"model_priority"] isKindOfClass:[NSArray class]] ? settings[@"model_priority"] : @[@"neon", @"hydrogen"];
+    NSString *modelMode = [settings[@"model_mode"] isKindOfClass:[NSString class]] ? settings[@"model_mode"] : @"medium";
+    NSInteger threshold = settings[@"auto_switch_threshold_percent"] ? [settings[@"auto_switch_threshold_percent"] integerValue] : 10;
+    if (threshold < 0) threshold = 0;
+    if (threshold > 50) threshold = 50;
+
+    NSArray *accounts = [store[@"accounts"] isKindOfClass:[NSArray class]] ? store[@"accounts"] : @[];
+    NSString *currentId = [store[@"current_account_id"] isKindOfClass:[NSString class]] ? store[@"current_account_id"] : nil;
+
+    NSDictionary *currentAcc = nil;
+    NSDictionary *currentEval = nil;
+    for (NSDictionary *acc in accounts) {
+        if ([acc[@"id"] isEqualToString:currentId]) {
+            currentAcc = acc;
+            currentEval = [self bestModelForAccount:acc modelPriority:modelPriority minPercent:threshold];
+            break;
+        }
+    }
+
+    BOOL currentHasQuota = currentAcc && ![currentAcc[@"needs_relogin"] boolValue] && [currentEval[@"has_quota"] boolValue];
+
+    // Sort candidates by account priority (1..5), then tier priority, then model priority index, then highest remaining %
+    NSMutableArray *candidates = [NSMutableArray array];
+    for (NSDictionary *acc in accounts) {
+        if ([acc[@"needs_relogin"] boolValue]) continue;
+        NSDictionary *eval = [self bestModelForAccount:acc modelPriority:modelPriority minPercent:threshold];
+        if (![eval[@"has_quota"] boolValue]) continue;
+        NSString *tierKey = [self classifyAccountTierKey:acc];
+        NSUInteger tierRank = [tierPriority indexOfObject:tierKey];
+        if (tierRank == NSNotFound) tierRank = tierPriority.count;
+        [candidates addObject:@{
+            @"account": acc,
+            @"acc_priority": @([self accountPriority:acc]),
+            @"tier_key": tierKey,
+            @"tier_rank": @(tierRank),
+            @"eval": eval
+        }];
+    }
+
+    [candidates sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSComparisonResult r0 = [a[@"acc_priority"] compare:b[@"acc_priority"]];
+        if (r0 != NSOrderedSame) return r0;
+        NSComparisonResult r1 = [a[@"tier_rank"] compare:b[@"tier_rank"]];
+        if (r1 != NSOrderedSame) return r1;
+        NSInteger pA = a[@"eval"][@"priority_index"] ? [a[@"eval"][@"priority_index"] integerValue] : 999;
+        NSInteger pB = b[@"eval"][@"priority_index"] ? [b[@"eval"][@"priority_index"] integerValue] : 999;
+        if (pA != pB) return pA < pB ? NSOrderedAscending : NSOrderedDescending;
+        NSInteger pctA = [a[@"eval"][@"percent_remaining"] integerValue];
+        NSInteger pctB = [b[@"eval"][@"percent_remaining"] integerValue];
+        if (pctA != pctB) return pctA > pctB ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+
+    NSDictionary *best = candidates.firstObject;
+    NSInteger currentAccPriority = currentAcc ? [self accountPriority:currentAcc] : 999;
+    NSInteger bestAccPriority = best ? [best[@"acc_priority"] integerValue] : 999;
+    BOOL hasHigherPriorityAvailable = (best != nil && bestAccPriority < currentAccPriority);
+    BOOL shouldSwitch = ((!currentHasQuota || hasHigherPriorityAvailable) && best != nil && ![best[@"account"][@"id"] isEqualToString:currentId]);
+
+    NSMutableDictionary *rec = [NSMutableDictionary dictionary];
+    rec[@"model_mode"] = modelMode;
+    rec[@"current_has_quota"] = @(currentHasQuota);
+    rec[@"should_switch"] = @(shouldSwitch);
+    if (currentHasQuota && currentEval[@"model_name"]) {
+        rec[@"active_model"] = currentEval[@"model_name"];
+        rec[@"active_model_percent"] = currentEval[@"percent_remaining"] ?: @0;
+    }
+    if (best) {
+        rec[@"recommended_account_id"] = best[@"account"][@"id"];
+        rec[@"recommended_email"] = best[@"account"][@"email"];
+        rec[@"recommended_tier"] = best[@"tier_key"];
+        if (best[@"eval"][@"model_name"]) {
+            rec[@"recommended_model"] = best[@"eval"][@"model_name"];
+            rec[@"recommended_model_percent"] = best[@"eval"][@"percent_remaining"] ?: @0;
+        }
+    }
+    return rec;
+}
+
+- (NSDictionary *)smartSwitch {
+    NSDictionary *rec = nil;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        rec = [self evaluatePriorityRecommendationWithStore:store];
+    }
+    NSString *targetId = rec[@"recommended_account_id"];
+    if (!targetId.length) {
+        return @{@"success": @NO, @"error": @"No account with available quota found."};
+    }
+    return [self switchToAccount:targetId];
+}
+
+#pragma mark - Public Controller Methods
+
+- (BOOL)autoImportIfNewSession {
+    NSDictionary *settings = [self loadSettingsDict];
+    if (![settings[@"auto_import_new_session"] boolValue]) return NO;
+
+    NSDictionary *live = [self readLiveAntigravitySession];
+    NSString *rt = live[@"refresh_token"];
+    if (!rt.length) return NO;
+
+    NSString *liveFp = [self tokenFingerprint:rt];
+    BOOL exists = NO;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if ([acc[@"token_fingerprint"] isEqualToString:liveFp]) {
+                exists = YES;
+                break;
+            }
+        }
+    }
+    if (exists || [self.lastAutoImportAttemptFp isEqualToString:liveFp]) {
+        return NO;
+    }
+    self.lastAutoImportAttemptFp = liveFp;
+    NSDictionary *res = [self importCurrentSession];
+    return [res[@"success"] boolValue];
+}
+
+- (NSDictionary *)listAccounts {
+    [self autoImportIfNewSession];
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        // Align current_account_id with live session fingerprint if possible
+        NSDictionary *live = [self readLiveAntigravitySession];
+        if (live[@"refresh_token"]) {
+            NSString *liveFp = [self tokenFingerprint:live[@"refresh_token"]];
+            for (NSDictionary *acc in store[@"accounts"]) {
+                if ([acc[@"token_fingerprint"] isEqualToString:liveFp]) {
+                    store[@"current_account_id"] = acc[@"id"];
+                    [self saveAccountsStoreLocked:store];
+                    break;
+                }
+            }
+        }
+        NSDictionary *rec = [self evaluatePriorityRecommendationWithStore:store];
+        return @{
+            @"success": @YES,
+            @"accounts": store[@"accounts"] ?: @[],
+            @"current_account_id": store[@"current_account_id"] ?: [NSNull null],
+            @"ide_running": @([self isAntigravityRunning]),
+            @"recommendation": rec
+        };
+    }
+}
+
+- (NSDictionary *)importCurrentSession {
+    NSDictionary *live = [self readLiveAntigravitySession];
+    if (!live || !live[@"refresh_token"]) {
+        return @{@"success": @NO, @"error": @"No active Antigravity session found in Keychain or IDE database."};
+    }
+
+    NSString *refreshToken = live[@"refresh_token"];
+    NSString *accessToken = live[@"access_token"];
+    NSString *email = live[@"email"];
+
+    if (accessToken.length > 0) {
+        NSString *fpInit = [self tokenFingerprint:refreshToken];
+        NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+        NSDate *expDate = [fmt dateFromString:live[@"expiry"] ?: @""] ?: [NSDate dateWithTimeIntervalSinceNow:1800];
+        self.accessTokenCache[fpInit] = @{
+            @"access_token": accessToken,
+            @"refresh_token": refreshToken,
+            @"expiry": live[@"expiry"] ?: [self iso8601AfterSeconds:1800],
+            @"expires_at": expDate,
+            @"id_token": @""
+        };
+    }
+
+    if (!email.length && accessToken.length) {
+        email = [self fetchUserEmailWithAccessToken:accessToken error:nil];
+    }
+    if (!email.length) {
+        email = [NSString stringWithFormat:@"account-%@", [[self tokenFingerprint:refreshToken] substringToIndex:8]];
+    }
+
+    NSDictionary *snap = accessToken.length ? [self fetchQuotaSnapshot:accessToken] : nil;
+
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        NSString *fp = [self tokenFingerprint:refreshToken];
+        NSMutableDictionary *target = nil;
+
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            NSDictionary *acc = accounts[i];
+            if ([acc[@"email"] isEqualToString:email] || [acc[@"token_fingerprint"] isEqualToString:fp]) {
+                target = [acc mutableCopy];
+                accounts[i] = target;
+                break;
+            }
+        }
+        if (!target) {
+            target = [@{
+                @"id": [[NSUUID UUID] UUIDString],
+                @"email": email,
+                @"created_at": [self iso8601Now],
+                @"protected": @NO,
+                @"label": [NSNull null]
+            } mutableCopy];
+            [accounts addObject:target];
+        }
+
+        target[@"email"] = email;
+        target[@"token_fingerprint"] = fp;
+        target[@"needs_relogin"] = @NO;
+        target[@"last_error"] = [NSNull null];
+        if ([snap[@"success"] boolValue]) {
+            target[@"quota"] = snap[@"quota"] ?: @[];
+            target[@"tier"] = snap[@"tier"] ?: [NSNull null];
+            target[@"quota_refreshed_at"] = [self iso8601Now];
+        } else {
+            target[@"quota"] = target[@"quota"] ?: @[];
+        }
+
+        [self vaultSaveSession:@{
+            @"refresh_token": refreshToken,
+            @"access_token": accessToken ?: @"",
+            @"expiry": live[@"expiry"] ?: [self iso8601AfterSeconds:1800],
+            @"id_token": live[@"id_token"] ?: @"",
+            @"email": email ?: @"",
+            @"writer_id": live[@"writer_id"] ?: @"",
+            @"auth_method": live[@"auth_method"] ?: @""
+        } forAccountId:target[@"id"]];
+        store[@"current_account_id"] = target[@"id"];
+        [self saveAccountsStoreLocked:store];
+
+        return @{@"success": @YES, @"account": target};
+    }
+}
+
+- (NSDictionary *)refreshAccount:(NSString *)accountId {
+    NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
+    NSString *refreshToken = savedSession[@"refresh_token"];
+    if (!refreshToken.length) {
+        return @{@"success": @NO, @"error": @"Refresh token not found in Keychain."};
+    }
+
+    NSString *err = nil;
+    BOOL needsRelogin = NO;
+    NSDictionary *fresh = [self refreshAccessToken:refreshToken error:&err needsRelogin:&needsRelogin];
+
+    NSString *accessToken = fresh ? fresh[@"access_token"] : nil;
+    if (!fresh && [savedSession[@"access_token"] length] > 0) {
+        NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+        NSDate *expDate = [fmt dateFromString:savedSession[@"expiry"] ?: @""];
+        if (expDate && [expDate compare:[NSDate dateWithTimeIntervalSinceNow:60]] == NSOrderedDescending) {
+            accessToken = savedSession[@"access_token"];
+        }
+    }
+
+    if (!accessToken.length) {
+        @synchronized (self.storeLock) {
+            NSMutableDictionary *store = [self loadAccountsStoreLocked];
+            NSMutableArray *accounts = store[@"accounts"];
+            for (NSUInteger i = 0; i < accounts.count; i++) {
+                if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                    return @{@"success": @NO, @"error": err ?: @"Không làm mới được quota", @"account": accounts[i]};
+                }
+            }
+        }
+        return @{@"success": @NO, @"error": err ?: @"Không làm mới được quota"};
+    }
+
+    NSDictionary *snap = [self fetchQuotaSnapshot:accessToken];
+
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                mut[@"needs_relogin"] = @NO;
+                if ([snap[@"success"] boolValue]) {
+                    mut[@"quota"] = snap[@"quota"] ?: @[];
+                    mut[@"tier"] = snap[@"tier"] ?: [NSNull null];
+                    mut[@"quota_refreshed_at"] = [self iso8601Now];
+                    mut[@"last_error"] = [NSNull null];
+                } else {
+                    if ([snap[@"tier"] isKindOfClass:[NSString class]] && [snap[@"tier"] length] > 0) {
+                        mut[@"tier"] = snap[@"tier"];
+                    }
+                    mut[@"last_error"] = [NSString stringWithFormat:@"Could not fetch quota from Google (%@).", snap[@"error"] ?: @"unknown"];
+                }
+                accounts[i] = mut;
+                [self saveAccountsStoreLocked:store];
+                return @{@"success": @YES, @"account": mut};
+            }
+        }
+    }
+    return @{@"success": @NO, @"error": @"Account not found."};
+}
+
+- (NSDictionary *)refreshAllAccounts {
+    NSArray *accountIds = nil;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *ids = [NSMutableArray array];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if (acc[@"id"]) [ids addObject:acc[@"id"]];
+        }
+        accountIds = ids;
+    }
+
+    NSInteger failed = 0;
+    NSString *firstError = nil;
+    for (NSString *aid in accountIds) {
+        NSDictionary *res = [self refreshAccount:aid];
+        if (![res[@"success"] boolValue]) {
+            failed++;
+            if (!firstError) firstError = res[@"error"];
+        }
+        [NSThread sleepForTimeInterval:0.4];
+    }
+
+    NSDictionary *list = [self listAccounts];
+    NSDictionary *settings = [self loadSettingsDict];
+    NSDictionary *rec = list[@"recommendation"];
+    if ([settings[@"auto_switch_on_exhausted"] boolValue] && [rec[@"should_switch"] boolValue] && rec[@"recommended_account_id"]) {
+        [self switchToAccount:rec[@"recommended_account_id"]];
+        list = [self listAccounts];
+    }
+    return @{
+        @"success": @YES,
+        @"accounts": list[@"accounts"] ?: @[],
+        @"failed_count": @(failed),
+        @"error_summary": firstError ?: [NSNull null]
+    };
+}
+
+- (void)updateAppStorageLastLoginUsername:(NSString *)email {
+    if (!email.length) return;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Antigravity/app_storage.json"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return;
+    NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSMutableDictionary *mut = [obj mutableCopy];
+    mut[@"agy.onboarding.lastLoginUsername"] = email;
+    NSData *outData = [NSJSONSerialization dataWithJSONObject:mut options:NSJSONWritingPrettyPrinted error:nil];
+    if (outData) {
+        [outData writeToFile:path atomically:YES];
+    }
+}
+
+- (NSDictionary *)switchToAccount:(NSString *)accountId {
+    // Always preserve/import the current live Antigravity session before overwriting it
+    NSDictionary *liveBeforeSwitch = [self readLiveAntigravitySession];
+    if ([liveBeforeSwitch[@"refresh_token"] length] > 0) {
+        NSString *liveFp = [self tokenFingerprint:liveBeforeSwitch[@"refresh_token"]];
+        NSString *matchedId = nil;
+        @synchronized (self.storeLock) {
+            NSDictionary *store = [self loadAccountsStoreLocked];
+            for (NSDictionary *acc in store[@"accounts"]) {
+                if ([acc[@"token_fingerprint"] isEqualToString:liveFp]) {
+                    matchedId = acc[@"id"];
+                    break;
+                }
+            }
+        }
+        if (matchedId.length > 0) {
+            // Update outgoing account's freshest access_token/expiry in vault
+            if (![matchedId isEqualToString:accountId]) {
+                [self vaultSaveSession:@{
+                    @"refresh_token": liveBeforeSwitch[@"refresh_token"],
+                    @"access_token": liveBeforeSwitch[@"access_token"] ?: @"",
+                    @"expiry": liveBeforeSwitch[@"expiry"] ?: [self iso8601AfterSeconds:1800],
+                    @"id_token": liveBeforeSwitch[@"id_token"] ?: @"",
+                    @"email": liveBeforeSwitch[@"email"] ?: @"",
+                    @"writer_id": liveBeforeSwitch[@"writer_id"] ?: @"",
+                    @"auth_method": liveBeforeSwitch[@"auth_method"] ?: @""
+                } forAccountId:matchedId];
+            }
+        } else {
+            // Unsaved newly logged-in account -> import it before switching away!
+            [self importCurrentSession];
+        }
+    }
+
+    NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
+    NSString *refreshToken = savedSession[@"refresh_token"];
+    if (!refreshToken.length) {
+        return @{@"success": @NO, @"error": @"Refresh token not found in Keychain."};
+    }
+
+    NSString *accessToken = savedSession[@"access_token"] ?: @"";
+    NSString *newRefresh = refreshToken;
+    NSString *expiry = savedSession[@"expiry"] ?: [self iso8601AfterSeconds:3600];
+    NSString *idToken = savedSession[@"id_token"] ?: @"";
+    NSString *targetEmail = savedSession[@"email"];
+    NSString *writerId = ([liveBeforeSwitch[@"writer_id"] length] > 0)
+        ? liveBeforeSwitch[@"writer_id"]
+        : savedSession[@"writer_id"];
+    if (!writerId.length) {
+        writerId = [self generateRandomWriterId];
+    }
+    NSString *authMethod = savedSession[@"auth_method"];
+
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if ([acc[@"id"] isEqualToString:accountId]) {
+                if (!targetEmail.length && [acc[@"email"] isKindOfClass:[NSString class]]) {
+                    NSString *em = acc[@"email"];
+                    if (![em hasPrefix:@"account-"]) targetEmail = em;
+                }
+                break;
+            }
+        }
+    }
+
+    BOOL wasRunning = [self isAntigravityRunning];
+    if (wasRunning) {
+        if (![self quitAntigravityIfRunning]) {
+            return @{@"success": @NO, @"error": @"Could not quit Antigravity. Please close it manually and retry."};
+        }
+    }
+
+    // 1. Write unified & legacy Keychain items for Antigravity
+    NSString *unifiedJson = [self buildTokenPayloadJson:accessToken refreshToken:newRefresh expiry:expiry idToken:idToken email:targetEmail writerId:writerId authMethod:authMethod unified:YES];
+    NSString *legacyJson = [self buildTokenPayloadJson:accessToken refreshToken:newRefresh expiry:expiry idToken:idToken email:targetEmail writerId:nil authMethod:authMethod unified:NO];
+    NSString *unifiedKc = [NSString stringWithFormat:@"go-keyring-base64:%@", [[unifiedJson dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]];
+    NSString *legacyKc = [NSString stringWithFormat:@"go-keyring-base64:%@", [[legacyJson dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]];
+
+    BOOL okUnified = [self writeKeychainItemWithService:@"gemini" account:@"antigravity-unified" secret:unifiedKc];
+    BOOL okLegacy = [self writeKeychainItemWithService:kAntigravityKeychainService account:kAntigravityKeychainAccount secret:legacyKc];
+    if (!okUnified && !okLegacy) {
+        return @{@"success": @NO, @"error": @"Failed to write Antigravity session to macOS Keychain."};
+    }
+
+    // 2. Write Jetski standalone files (unified + legacy) and unified session marker
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *unifiedJetski = [self jetskiUnifiedTokenPath];
+    NSString *geminiDir = [unifiedJetski stringByDeletingLastPathComponent];
+    [fm createDirectoryAtPath:geminiDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    [unifiedJson writeToFile:unifiedJetski atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [fm setAttributes:@{NSFilePosixPermissions: @(0600)} ofItemAtPath:unifiedJetski error:nil];
+
+    NSString *legacyJetski = [self jetskiTokenPath];
+    [legacyJson writeToFile:legacyJetski atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [fm setAttributes:@{NSFilePosixPermissions: @(0600)} ofItemAtPath:legacyJetski error:nil];
+
+    NSString *markerPath = [self unifiedSessionMarkerPath];
+    if (![fm fileExistsAtPath:markerPath]) {
+        [[NSData data] writeToFile:markerPath atomically:YES];
+        [fm setAttributes:@{NSFilePosixPermissions: @(0600)} ofItemAtPath:markerPath error:nil];
+    }
+
+    // 3. Write SQLite state.vscdb if it exists
+    NSString *sqliteVal = [self encodeSqliteTokenValue:accessToken refreshToken:newRefresh expiry:expiry];
+    [self writeSqliteTokenValue:sqliteVal];
+
+    // 3b. Update app_storage.json onboarding username so Antigravity doesn't show the "One last thing before getting started..." modal
+    [self updateAppStorageLastLoginUsername:targetEmail];
+
+    // 4. Update local store
+    NSDictionary *updatedAcc = nil;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                mut[@"last_used_at"] = [self iso8601Now];
+                mut[@"token_fingerprint"] = [self tokenFingerprint:newRefresh];
+                accounts[i] = mut;
+                updatedAcc = mut;
+                break;
+            }
+        }
+        store[@"current_account_id"] = accountId;
+        [self saveAccountsStoreLocked:store];
+    }
+
+    NSDictionary *settings = [self loadSettingsDict];
+    if (wasRunning || [settings[@"relaunch_after_switch"] boolValue]) {
+        [self relaunchAntigravity];
+    }
+
+    return @{@"success": @YES, @"account": updatedAcc ?: @{}};
+}
+
+- (NSDictionary *)deleteAccount:(NSString *)accountId {
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                if ([accounts[i][@"protected"] boolValue]) {
+                    return @{@"success": @NO, @"error": @"Account is protected. Unprotect it before deleting."};
+                }
+                [accounts removeObjectAtIndex:i];
+                if ([store[@"current_account_id"] isEqualToString:accountId]) {
+                    store[@"current_account_id"] = [NSNull null];
+                }
+                [self vaultDeleteKey:accountId];
+                [self saveAccountsStoreLocked:store];
+                return @{@"success": @YES};
+            }
+        }
+    }
+    return @{@"success": @NO, @"error": @"Account not found."};
+}
+
+- (NSDictionary *)updateAccountMeta:(NSString *)accountId label:(NSString *)label isProtected:(BOOL)isProtected priority:(NSInteger)priority tierOverride:(NSString *)tierOverride {
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                NSString *cleanLabel = ([label isKindOfClass:[NSString class]])
+                    ? [label stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                    : @"";
+                mut[@"label"] = cleanLabel.length > 0 ? cleanLabel : [NSNull null];
+                mut[@"protected"] = @(isProtected);
+                mut[@"priority"] = @(MAX(1, MIN(5, priority)));
+                NSString *cleanTier = ([tierOverride isKindOfClass:[NSString class]])
+                    ? [[tierOverride stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString]
+                    : @"auto";
+                if (cleanTier.length > 0 && ![cleanTier isEqualToString:@"auto"]) {
+                    mut[@"tier_override"] = cleanTier;
+                } else {
+                    [mut removeObjectForKey:@"tier_override"];
+                }
+                accounts[i] = mut;
+                [self saveAccountsStoreLocked:store];
+                return @{@"success": @YES, @"account": mut};
+            }
+        }
+    }
+    return @{@"success": @NO, @"error": @"Account not found."};
+}
+
+#pragma mark - Settings & Launch at Login
+
+- (NSString *)launchAgentPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents/com.tongdang.AntigravitySwitcher.plist"];
+}
+
+- (BOOL)isLaunchAtLoginEnabled {
+    return [[NSFileManager defaultManager] fileExistsAtPath:[self launchAgentPath]];
+}
+
+- (BOOL)setLaunchAtLogin:(BOOL)enabled {
+    NSString *plistPath = [self launchAgentPath];
+    if (enabled) {
+        NSString *dir = [plistPath stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *installedPath = @"/Applications/AntigravitySwitcher.app";
+        NSString *appPath = [[NSFileManager defaultManager] fileExistsAtPath:installedPath]
+            ? installedPath
+            : [[NSBundle mainBundle] bundlePath];
+        NSString *plist = [NSString stringWithFormat:
+            @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            @"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            @"<plist version=\"1.0\">\n<dict>\n"
+            @"    <key>Label</key>\n    <string>com.tongdang.AntigravitySwitcher</string>\n"
+            @"    <key>ProgramArguments</key>\n    <array>\n"
+            @"        <string>/usr/bin/open</string>\n        <string>-a</string>\n        <string>%@</string>\n"
+            @"    </array>\n"
+            @"    <key>RunAtLoad</key>\n    <true/>\n"
+            @"</dict>\n</plist>\n", appPath];
+        return [plist writeToFile:plistPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } else {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:plistPath]) {
+            return [[NSFileManager defaultManager] removeItemAtPath:plistPath error:nil];
+        }
+        return YES;
+    }
+}
+
+- (NSDictionary *)getSettings {
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[@"cf_tunnel_token"] = [self vaultLoadKey:@"cf_tunnel_token"] ?: @"";
+    settings[@"cf_tunnel_domain"] = settings[@"cf_tunnel_domain"] ?: @"";
+    settings[@"github_update_repo"] = [settings[@"github_update_repo"] length] ? settings[@"github_update_repo"] : @"toda93/antigravity-switcher";
+    settings[@"app_version"] = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
+    settings[@"success"] = @YES;
+    return settings;
+}
+
+- (NSString *)normalizeGitHubRepoSlug:(NSString *)raw {
+    if (![raw isKindOfClass:[NSString class]]) return @"";
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!s.length) return @"";
+    for (NSString *prefix in @[@"https://github.com/", @"http://github.com/", @"github.com/"]) {
+        if ([[s lowercaseString] hasPrefix:prefix]) {
+            s = [s substringFromIndex:prefix.length];
+            break;
+        }
+    }
+    while ([s hasSuffix:@"/"]) {
+        s = [s substringToIndex:s.length - 1];
+    }
+    if ([s hasSuffix:@".git"]) {
+        s = [s substringToIndex:s.length - 4];
+    }
+    return s;
+}
+
+- (NSDictionary *)saveSettings:(NSDictionary *)settings {
+    NSMutableDictionary *current = [self loadSettingsDict];
+    if (settings[@"ui_locale"]) current[@"ui_locale"] = settings[@"ui_locale"];
+    if (settings[@"auto_check_quota"] != nil) current[@"auto_check_quota"] = settings[@"auto_check_quota"];
+    if (settings[@"auto_check_interval_minutes"]) current[@"auto_check_interval_minutes"] = settings[@"auto_check_interval_minutes"];
+    if (settings[@"relaunch_after_switch"] != nil) current[@"relaunch_after_switch"] = settings[@"relaunch_after_switch"];
+    if (settings[@"launch_at_login"] != nil) {
+        BOOL lal = [settings[@"launch_at_login"] boolValue];
+        [self setLaunchAtLogin:lal];
+        current[@"launch_at_login"] = @(lal);
+    }
+    if ([settings[@"tier_priority"] isKindOfClass:[NSArray class]]) {
+        current[@"tier_priority"] = settings[@"tier_priority"];
+    }
+    if ([settings[@"model_priority"] isKindOfClass:[NSArray class]]) {
+        current[@"model_priority"] = settings[@"model_priority"];
+    }
+    if ([settings[@"model_mode"] isKindOfClass:[NSString class]]) {
+        current[@"model_mode"] = settings[@"model_mode"];
+    }
+    if (settings[@"auto_switch_on_exhausted"] != nil) {
+        current[@"auto_switch_on_exhausted"] = settings[@"auto_switch_on_exhausted"];
+    }
+    if (settings[@"auto_switch_threshold_percent"] != nil) {
+        current[@"auto_switch_threshold_percent"] = settings[@"auto_switch_threshold_percent"];
+    }
+    if (settings[@"auto_import_new_session"] != nil) {
+        current[@"auto_import_new_session"] = settings[@"auto_import_new_session"];
+    }
+    if ([settings[@"cf_tunnel_domain"] isKindOfClass:[NSString class]]) {
+        NSString *dom = [settings[@"cf_tunnel_domain"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (dom.length > 0 && ![dom hasPrefix:@"http://"] && ![dom hasPrefix:@"https://"]) {
+            dom = [@"https://" stringByAppendingString:dom];
+        }
+        current[@"cf_tunnel_domain"] = dom;
+    }
+    if ([settings[@"cf_tunnel_token"] isKindOfClass:[NSString class]]) {
+        NSString *tok = [settings[@"cf_tunnel_token"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (tok.length > 0) [self vaultSaveKey:@"cf_tunnel_token" value:tok];
+        else [self vaultDeleteKey:@"cf_tunnel_token"];
+    }
+    if ([settings[@"github_update_repo"] isKindOfClass:[NSString class]]) {
+        current[@"github_update_repo"] = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"]];
+    }
+
+    NSData *data = [NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) [data writeToFile:[self settingsFilePath] atomically:YES];
+    return [self getSettings];
+}
+
+- (NSDictionary *)openExternalUrl:(NSString *)urlString {
+    if ([urlString hasPrefix:@"https://myaccount.google.com/"] || [urlString hasPrefix:@"https://github.com/"]) {
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (url) {
+            [[NSWorkspace sharedWorkspace] openURL:url];
+            return @{@"success": @YES};
+        }
+    }
+    return @{@"success": @NO, @"error": @"URL not allowed."};
+}
+
+- (NSDictionary *)openAppSupportFolder {
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:self.appSupportDir]];
+    return @{@"success": @YES};
+}
+
+#pragma mark - LAN Sync (Local Network Account Transfer)
+
+- (NSString *)ensureLanSyncPin {
+    if (self.lanSyncPin.length == 6) return self.lanSyncPin;
+    NSString *saved = [self vaultLoadKey:@"lan_sync_pin"];
+    if (saved.length == 6) {
+        self.lanSyncPin = saved;
+        return saved;
+    }
+    uint32_t num = arc4random_uniform(900000) + 100000;
+    self.lanSyncPin = [NSString stringWithFormat:@"%u", num];
+    [self vaultSaveKey:@"lan_sync_pin" value:self.lanSyncPin];
+    return self.lanSyncPin;
+}
+
+- (NSString *)localLanIpAddress {
+    NSString *fallback = @"127.0.0.1";
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) == 0) {
+        for (struct ifaddrs *addr = interfaces; addr != NULL; addr = addr->ifa_next) {
+            if (!addr->ifa_addr || addr->ifa_addr->sa_family != AF_INET) continue;
+            NSString *name = [NSString stringWithUTF8String:addr->ifa_name];
+            if ([name isEqualToString:@"lo0"]) continue;
+            char ipBuf[INET_ADDRSTRLEN];
+            struct sockaddr_in *sin = (struct sockaddr_in *)addr->ifa_addr;
+            if (inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                NSString *ip = [NSString stringWithUTF8String:ipBuf];
+                if ([name isEqualToString:@"en0"]) {
+                    freeifaddrs(interfaces);
+                    return ip;
+                }
+                fallback = ip;
+            }
+        }
+        freeifaddrs(interfaces);
+    }
+    return fallback;
+}
+
+- (BOOL)isCloudflareLoggedIn {
+    NSString *cert = [NSHomeDirectory() stringByAppendingPathComponent:@".cloudflared/cert.pem"];
+    return [[NSFileManager defaultManager] fileExistsAtPath:cert];
+}
+
+- (NSDictionary *)getLanSyncStatus {
+    NSDictionary *settings = [self loadSettingsDict];
+    NSString *cfUrl = self.cfTunnelUrl.length > 0 ? self.cfTunnelUrl : (settings[@"cf_tunnel_domain"] ?: @"");
+    return @{
+        @"success": @YES,
+        @"enabled": @(self.lanSyncRunning),
+        @"ip": [self localLanIpAddress],
+        @"port": @(self.lanSyncPort),
+        @"pin": [self ensureLanSyncPin],
+        @"cf_enabled": @(self.cfTunnelRunning),
+        @"cf_url": cfUrl ?: @"",
+        @"cf_logged_in": @([self isCloudflareLoggedIn]),
+        @"peer_host": settings[@"lan_peer_host"] ?: @"",
+        @"peer_pin": [self vaultLoadKey:@"lan_peer_pin"] ?: @""
+    };
+}
+
+- (NSDictionary *)loginCloudflare {
+    NSString *bin = [self findCloudflaredBinary];
+    if (!bin) {
+        return @{@"success": @NO, @"error": @"cloudflared not found. Install via: brew install cloudflared"};
+    }
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = bin;
+    task.arguments = @[@"tunnel", @"login"];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    @try {
+        [task launch];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:120.0];
+        while (task.isRunning && [[NSDate date] compare:deadline] == NSOrderedAscending) {
+            if ([self isCloudflareLoggedIn]) break;
+            [NSThread sleepForTimeInterval:0.5];
+        }
+        if ([self isCloudflareLoggedIn]) {
+            if (task.isRunning) [task terminate];
+            return @{@"success": @YES, @"cf_logged_in": @YES};
+        }
+        if (task.isRunning) [task terminate];
+        return @{@"success": @NO, @"error": @"Cloudflare login timed out or was cancelled."};
+    } @catch (NSException *e) {
+        return @{@"success": @NO, @"error": e.reason ?: @"Failed to start Cloudflare login."};
+    }
+}
+
+- (NSString *)findCloudflaredBinary {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *path in @[@"/opt/homebrew/bin/cloudflared", @"/usr/local/bin/cloudflared", @"/usr/bin/cloudflared"]) {
+        if ([fm isExecutableFileAtPath:path]) return path;
+    }
+    return nil;
+}
+
+- (void)stopCloudflareTunnel {
+    if (self.cfTunnelTask) {
+        if (self.cfTunnelTask.isRunning) {
+            [self.cfTunnelTask terminate];
+        }
+        self.cfTunnelTask = nil;
+    }
+    self.cfTunnelRunning = NO;
+    self.cfTunnelUrl = nil;
+}
+
+- (void)saveSyncBoolSetting:(NSString *)key value:(BOOL)val {
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[key] = @(val);
+    NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) [data writeToFile:[self settingsFilePath] atomically:YES];
+}
+
+- (void)restoreSavedSyncServices {
+    NSDictionary *settings = [self loadSettingsDict];
+    if ([settings[@"lan_sync_enabled"] boolValue]) {
+        [self setLanSyncEnabled:YES port:self.lanSyncPort regeneratePin:NO];
+    }
+    if ([settings[@"cf_tunnel_enabled"] boolValue]) {
+        [self setCloudflareTunnelEnabled:YES];
+    }
+}
+
+- (NSDictionary *)setCloudflareTunnelEnabled:(BOOL)enabled {
+    [self saveSyncBoolSetting:@"cf_tunnel_enabled" value:enabled];
+    if (!enabled) {
+        [self stopCloudflareTunnel];
+        return [self getLanSyncStatus];
+    }
+
+    NSString *bin = [self findCloudflaredBinary];
+    if (!bin) {
+        return @{@"success": @NO, @"error": @"cloudflared not found. Install via: brew install cloudflared"};
+    }
+
+    // Ensure local sync server is running on port 48721
+    if (!self.lanSyncRunning) {
+        NSDictionary *srv = [self setLanSyncEnabled:YES port:self.lanSyncPort regeneratePin:NO];
+        if (![srv[@"success"] boolValue]) return srv;
+    }
+
+    [self stopCloudflareTunnel];
+
+    NSString *token = [self vaultLoadKey:@"cf_tunnel_token"];
+    NSDictionary *settings = [self loadSettingsDict];
+    NSString *customDomain = settings[@"cf_tunnel_domain"];
+
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = bin;
+    NSString *cleanDomain = [customDomain isKindOfClass:[NSString class]]
+        ? [customDomain stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (token.length > 0 && cleanDomain.length > 0) {
+        task.arguments = @[@"tunnel", @"--no-autoupdate", @"run", @"--token", token];
+        self.cfTunnelUrl = cleanDomain;
+    } else {
+        task.arguments = @[@"tunnel", @"--no-autoupdate", @"--url", [NSString stringWithFormat:@"http://127.0.0.1:%ld", (long)self.lanSyncPort]];
+    }
+
+    NSPipe *outPipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = errPipe;
+
+    NSMutableString *logBuffer = [NSMutableString string];
+    NSObject *bufLock = [[NSObject alloc] init];
+    __weak typeof(self) weakSelf = self;
+
+    void (^processData)(NSData *) = ^(NSData *data) {
+        if (!data.length) return;
+        NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!str) return;
+        @synchronized (bufLock) {
+            [logBuffer appendString:str];
+            if (!weakSelf.cfTunnelUrl.length) {
+                NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"https://[a-zA-Z0-9-]+\\.trycloudflare\\.com" options:0 error:nil];
+                NSTextCheckingResult *match = [regex firstMatchInString:logBuffer options:0 range:NSMakeRange(0, logBuffer.length)];
+                if (match) {
+                    weakSelf.cfTunnelUrl = [logBuffer substringWithRange:match.range];
+                    if (weakSelf.eventHandler) {
+                        weakSelf.eventHandler(@"lanSyncUpdated", [weakSelf getLanSyncStatus]);
+                    }
+                }
+            }
+        }
+    };
+
+    outPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
+        processData([handle availableData]);
+    };
+    errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
+        processData([handle availableData]);
+    };
+
+    task.terminationHandler = ^(NSTask *t) {
+        outPipe.fileHandleForReading.readabilityHandler = nil;
+        errPipe.fileHandleForReading.readabilityHandler = nil;
+        weakSelf.cfTunnelRunning = NO;
+        if (weakSelf.eventHandler) {
+            weakSelf.eventHandler(@"lanSyncUpdated", [weakSelf getLanSyncStatus]);
+        }
+    };
+
+    @try {
+        [task launch];
+        self.cfTunnelTask = task;
+        self.cfTunnelRunning = YES;
+
+        // Wait up to 8s for trycloudflare.com URL to appear
+        if (!self.cfTunnelUrl.length) {
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+            while (task.isRunning && !self.cfTunnelUrl.length && [[NSDate date] compare:deadline] == NSOrderedAscending) {
+                [NSThread sleepForTimeInterval:0.2];
+            }
+        }
+        if (!task.isRunning && !self.cfTunnelUrl.length) {
+            self.cfTunnelRunning = NO;
+            return @{@"success": @NO, @"error": @"cloudflared exited before creating tunnel URL."};
+        }
+        return [self getLanSyncStatus];
+    } @catch (NSException *e) {
+        return @{@"success": @NO, @"error": e.reason ?: @"Failed to start cloudflared"};
+    }
+}
+
+- (void)stopLanSyncServer {
+    self.lanSyncRunning = NO;
+    if (self.lanSyncSocket >= 0) {
+        close(self.lanSyncSocket);
+        self.lanSyncSocket = -1;
+    }
+}
+
+- (NSDictionary *)setLanSyncEnabled:(BOOL)enabled port:(NSInteger)port regeneratePin:(BOOL)regeneratePin {
+    [self saveSyncBoolSetting:@"lan_sync_enabled" value:enabled];
+    if (regeneratePin) {
+        uint32_t num = arc4random_uniform(900000) + 100000;
+        self.lanSyncPin = [NSString stringWithFormat:@"%u", num];
+        [self vaultSaveKey:@"lan_sync_pin" value:self.lanSyncPin];
+    } else {
+        [self ensureLanSyncPin];
+    }
+
+    if (port >= 1024 && port <= 65535) {
+        self.lanSyncPort = port;
+    }
+
+    [self stopLanSyncServer];
+    if (!enabled) {
+        return [self getLanSyncStatus];
+    }
+
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        return @{@"success": @NO, @"error": @"Failed to create LAN sync socket."};
+    }
+    int yes = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons((uint16_t)self.lanSyncPort);
+
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(sock, 8) < 0) {
+        close(sock);
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"Port %ld is already in use.", (long)self.lanSyncPort]};
+    }
+
+    self.lanSyncSocket = sock;
+    self.lanSyncRunning = YES;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [self runLanSyncAcceptLoop:sock];
+    });
+
+    return [self getLanSyncStatus];
+}
+
+- (void)sendAllBytes:(const void *)bytes length:(size_t)length toSocket:(int)conn {
+    const uint8_t *ptr = (const uint8_t *)bytes;
+    size_t remaining = length;
+    while (remaining > 0) {
+        ssize_t sent = send(conn, ptr, remaining, 0);
+        if (sent <= 0) break;
+        ptr += sent;
+        remaining -= (size_t)sent;
+    }
+}
+
+- (NSDictionary *)readHttpRequestFromSocket:(int)conn {
+    NSMutableData *bufData = [NSMutableData data];
+    NSData *headerSep = [@"\r\n\r\n" dataUsingEncoding:NSASCIIStringEncoding];
+    NSRange sepRange = NSMakeRange(NSNotFound, 0);
+    uint8_t chunk[8192];
+
+    // Read headers (max 64 KB)
+    while (bufData.length < 65536) {
+        ssize_t n = recv(conn, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        [bufData appendBytes:chunk length:(NSUInteger)n];
+        sepRange = [bufData rangeOfData:headerSep options:0 range:NSMakeRange(0, bufData.length)];
+        if (sepRange.location != NSNotFound) break;
+    }
+    if (sepRange.location == NSNotFound) return nil;
+
+    NSData *headerData = [bufData subdataWithRange:NSMakeRange(0, sepRange.location)];
+    NSString *headerStr = [[NSString alloc] initWithData:headerData encoding:NSUTF8StringEncoding] ?: @"";
+    NSArray<NSString *> *lines = [headerStr componentsSeparatedByString:@"\r\n"];
+    NSString *firstLine = lines.firstObject ?: @"";
+
+    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 1; i < lines.count; i++) {
+        NSString *line = lines[i];
+        NSRange colon = [line rangeOfString:@":"];
+        if (colon.location != NSNotFound) {
+            NSString *hName = [[line substringToIndex:colon.location] lowercaseString];
+            NSString *hVal = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            headers[hName] = hVal;
+        }
+    }
+
+    NSInteger contentLength = [headers[@"content-length"] integerValue];
+    if (contentLength < 0 || contentLength > 16 * 1024 * 1024) contentLength = 0;
+
+    NSUInteger bodyStart = sepRange.location + sepRange.length;
+    NSMutableData *bodyData = [NSMutableData data];
+    if (bufData.length > bodyStart) {
+        [bodyData appendData:[bufData subdataWithRange:NSMakeRange(bodyStart, bufData.length - bodyStart)]];
+    }
+
+    while ((NSInteger)bodyData.length < contentLength) {
+        ssize_t n = recv(conn, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        [bodyData appendBytes:chunk length:(NSUInteger)n];
+    }
+    if ((NSInteger)bodyData.length > contentLength && contentLength >= 0) {
+        bodyData = [[bodyData subdataWithRange:NSMakeRange(0, (NSUInteger)contentLength)] mutableCopy];
+    }
+
+    return @{
+        @"firstLine": firstLine,
+        @"headers": headers,
+        @"body": bodyData
+    };
+}
+
+- (void)runLanSyncAcceptLoop:(int)listenSock {
+    while (self.lanSyncRunning && self.lanSyncSocket == listenSock) {
+        struct sockaddr_in clientAddr;
+        socklen_t clientLen = sizeof(clientAddr);
+        int conn = accept(listenSock, (struct sockaddr *)&clientAddr, &clientLen);
+        if (conn < 0) break;
+
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            struct timeval tv;
+            tv.tv_sec = 20;
+            tv.tv_usec = 0;
+            setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+
+            NSDictionary *httpReq = [self readHttpRequestFromSocket:conn];
+            if (!httpReq) {
+                close(conn);
+                return;
+            }
+            NSString *firstLine = httpReq[@"firstLine"] ?: @"";
+            NSDictionary<NSString *, NSString *> *headers = httpReq[@"headers"] ?: @{};
+            NSData *reqBody = httpReq[@"body"] ?: [NSData data];
+
+            BOOL isSyncReq = [firstLine hasPrefix:@"POST /api/sync "];
+            BOOL isBundleReq = [firstLine hasPrefix:@"GET /api/app-bundle "];
+            BOOL isSkillsGetReq = [firstLine hasPrefix:@"GET /api/skills "];
+            BOOL isSkillsApplyReq = [firstLine hasPrefix:@"POST /api/skills/apply "];
+            if (!isSyncReq && !isBundleReq && !isSkillsGetReq && !isSkillsApplyReq) {
+                NSString *resp = @"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                [self sendAllBytes:[resp UTF8String] length:strlen([resp UTF8String]) toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            NSString *providedPin = headers[@"x-sync-pin"];
+            NSString *expectedPin = [self ensureLanSyncPin];
+            if (!providedPin || ![providedPin isEqualToString:expectedPin]) {
+                NSString *errBody = @"{\"success\":false,\"error\":\"Invalid Sync PIN\"}";
+                NSString *resp = [NSString stringWithFormat:@"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n%@", (unsigned long)strlen([errBody UTF8String]), errBody];
+                [self sendAllBytes:[resp UTF8String] length:strlen([resp UTF8String]) toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isBundleReq) {
+                NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+                NSString *zipPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"AntigravitySwitcher_lan_export.zip"];
+                [[NSFileManager defaultManager] removeItemAtPath:zipPath error:nil];
+
+                NSTask *ditto = [[NSTask alloc] init];
+                ditto.launchPath = @"/usr/bin/ditto";
+                ditto.arguments = @[@"-c", @"-k", @"--keepParent", bundlePath, zipPath];
+                ditto.standardOutput = [NSPipe pipe];
+                ditto.standardError = [NSPipe pipe];
+                @try { [ditto launch]; [ditto waitUntilExit]; } @catch (NSException *e) {}
+
+                NSData *zipData = [NSData dataWithContentsOfFile:zipPath];
+                [[NSFileManager defaultManager] removeItemAtPath:zipPath error:nil];
+                if (!zipData || ditto.terminationStatus != 0) {
+                    NSString *errBody = @"{\"success\":false,\"error\":\"Failed to package app bundle\"}";
+                    NSString *resp = [NSString stringWithFormat:@"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n%@", (unsigned long)strlen([errBody UTF8String]), errBody];
+                    [self sendAllBytes:[resp UTF8String] length:strlen([resp UTF8String]) toSocket:conn];
+                    close(conn);
+                    return;
+                }
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)zipData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:zipData.bytes length:zipData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isSkillsGetReq) {
+                NSDictionary *skills = [self scanLocalSkillsDict];
+                NSDictionary *payload = @{
+                    @"success": @YES,
+                    @"machine_name": [NSProcessInfo processInfo].hostName ?: @"Machine 1",
+                    @"skills": skills ?: @{}
+                };
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isSkillsApplyReq) {
+                NSDictionary *bodyObj = reqBody.length ? [NSJSONSerialization JSONObjectWithData:reqBody options:0 error:nil] : nil;
+                NSInteger appliedCount = 0;
+                if ([bodyObj isKindOfClass:[NSDictionary class]]) {
+                    NSArray *skillsToWrite = [bodyObj[@"skills"] isKindOfClass:[NSArray class]] ? bodyObj[@"skills"] : @[];
+                    for (NSDictionary *sk in skillsToWrite) {
+                        if (![sk isKindOfClass:[NSDictionary class]]) continue;
+                        NSString *name = sk[@"name"];
+                        NSDictionary *files = [sk[@"files"] isKindOfClass:[NSDictionary class]] ? sk[@"files"] : nil;
+                        NSInteger ver = MAX(1, [sk[@"version"] integerValue]);
+                        NSString *hash = sk[@"content_hash"] ?: @"";
+                        if (name.length && files && [self writeLocalSkill:name files:files version:ver contentHash:hash markSynced:YES]) {
+                            appliedCount++;
+                        }
+                    }
+                    NSArray *markSame = [bodyObj[@"mark_same"] isKindOfClass:[NSArray class]] ? bodyObj[@"mark_same"] : @[];
+                    for (NSDictionary *sk in markSame) {
+                        if (![sk isKindOfClass:[NSDictionary class]]) continue;
+                        NSString *name = sk[@"name"];
+                        NSInteger ver = MAX(1, [sk[@"version"] integerValue]);
+                        NSString *hash = sk[@"content_hash"] ?: @"";
+                        if (name.length && hash.length) {
+                            [self markLocalSkillSynced:name version:ver contentHash:hash];
+                        }
+                    }
+                }
+                NSDictionary *payload = @{@"success": @YES, @"applied_count": @(appliedCount)};
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            NSMutableArray *exportAccounts = [NSMutableArray array];
+            NSDictionary *prioritySettings = nil;
+            @synchronized (self.storeLock) {
+                NSDictionary *store = [self loadAccountsStoreLocked];
+                for (NSDictionary *acc in store[@"accounts"]) {
+                    NSDictionary *sess = [self vaultLoadSessionForAccountId:acc[@"id"]];
+                    if (!sess[@"refresh_token"]) continue;
+                    [exportAccounts addObject:@{
+                        @"account": acc,
+                        @"session": sess
+                    }];
+                }
+                NSDictionary *settings = [self loadSettingsDict];
+                prioritySettings = @{
+                    @"tier_priority": settings[@"tier_priority"] ?: @[@"ultra", @"pro_paid", @"pro_trial", @"free"],
+                    @"model_priority": settings[@"model_priority"] ?: @[@"neon", @"hydrogen"],
+                    @"model_mode": settings[@"model_mode"] ?: @"medium"
+                };
+            }
+
+            NSDictionary *payload = @{
+                @"success": @YES,
+                @"accounts": exportAccounts,
+                @"priority": prioritySettings ?: @{}
+            };
+            NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+            NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+            [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+            [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+            close(conn);
+        });
+    }
+}
+
+- (NSURL *)buildPeerUrlWithHost:(NSString *)trimmedHost path:(NSString *)path {
+    NSString *base = trimmedHost;
+    while ([base hasSuffix:@"/"]) {
+        base = [base substringToIndex:base.length - 1];
+    }
+    if ([base hasPrefix:@"http://"] || [base hasPrefix:@"https://"]) {
+        return [NSURL URLWithString:[NSString stringWithFormat:@"%@%@", base, path]];
+    }
+    NSString *hostWithPort = [base containsString:@":"]
+        ? base
+        : [NSString stringWithFormat:@"%@:%ld", base, (long)48721];
+    return [NSURL URLWithString:[NSString stringWithFormat:@"http://%@%@", hostWithPort, path]];
+}
+
+- (NSDictionary *)syncFromLanPeer:(NSString *)host pin:(NSString *)pin {
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedHost.length) {
+        return @{@"success": @NO, @"error": @"Please enter the source machine IP or Cloudflare URL."};
+    }
+    if (!trimmedPin.length) {
+        return @{@"success": @NO, @"error": @"Please enter the 6-digit Sync PIN."};
+    }
+
+    NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/sync"];
+    if (!url) {
+        return @{@"success": @NO, @"error": @"Invalid IP or URL format."};
+    }
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+    req.timeoutInterval = 10.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp) {
+        return @{@"success": @NO, @"error": httpErr ?: @"Could not connect to peer."};
+    }
+    NSInteger status = [resp[@"status"] integerValue];
+    NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    if (status == 401) {
+        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+    }
+    if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Sync failed (HTTP %ld)", (long)status]};
+    }
+
+    NSArray *incoming = [json[@"accounts"] isKindOfClass:[NSArray class]] ? json[@"accounts"] : @[];
+    NSInteger syncedCount = 0;
+
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadAccountsStoreLocked];
+        NSArray *oldAccounts = [store[@"accounts"] isKindOfClass:[NSArray class]] ? store[@"accounts"] : @[];
+        for (NSDictionary *oldAcc in oldAccounts) {
+            if ([oldAcc[@"id"] length]) {
+                [self vaultDeleteKey:oldAcc[@"id"]];
+            }
+        }
+
+        NSMutableArray *newAccounts = [NSMutableArray array];
+        for (NSDictionary *entry in incoming) {
+            NSDictionary *inAcc = entry[@"account"];
+            NSDictionary *inSess = entry[@"session"];
+            if (![inAcc isKindOfClass:[NSDictionary class]] || ![inSess isKindOfClass:[NSDictionary class]]) continue;
+            NSString *email = inAcc[@"email"];
+            NSString *rt = inSess[@"refresh_token"];
+            if (!email.length || !rt.length) continue;
+
+            NSMutableDictionary *target = [inAcc mutableCopy];
+            if (![target[@"id"] length]) target[@"id"] = [[NSUUID UUID] UUIDString];
+            target[@"token_fingerprint"] = [self tokenFingerprint:rt];
+            NSMutableDictionary *cleanSess = [inSess mutableCopy];
+            [cleanSess removeObjectForKey:@"writer_id"];
+            [self vaultSaveSession:cleanSess forAccountId:target[@"id"]];
+            [newAccounts addObject:target];
+            syncedCount++;
+        }
+
+        store[@"accounts"] = newAccounts;
+        store[@"current_account_id"] = [NSNull null];
+        [self saveAccountsStoreLocked:store];
+
+        if ([json[@"priority"] isKindOfClass:[NSDictionary class]] && [json[@"priority"] count] > 0) {
+            [self saveSettings:json[@"priority"]];
+        }
+    }
+
+    // Remember peer host & PIN for quick re-sync / LAN update
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[@"lan_peer_host"] = trimmedHost;
+    NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
+    [self vaultSaveKey:@"lan_peer_pin" value:trimmedPin];
+
+    return @{@"success": @YES, @"synced_count": @(syncedCount)};
+}
+
+- (NSDictionary *)installAndRelaunchFromZipData:(NSData *)zipData {
+    if (!zipData || zipData.length < 1024) {
+        return @{@"success": @NO, @"error": @"Downloaded archive is invalid or too small."};
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *zipPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"AntigravitySwitcher_update.zip"];
+    NSString *extractDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"AntigravitySwitcher_extract"];
+    [fm removeItemAtPath:zipPath error:nil];
+    [fm removeItemAtPath:extractDir error:nil];
+    [fm createDirectoryAtPath:extractDir withIntermediateDirectories:YES attributes:nil error:nil];
+    [zipData writeToFile:zipPath atomically:YES];
+
+    NSTask *unzip = [[NSTask alloc] init];
+    unzip.launchPath = @"/usr/bin/ditto";
+    unzip.arguments = @[@"-x", @"-k", zipPath, extractDir];
+    unzip.standardOutput = [NSPipe pipe];
+    unzip.standardError = [NSPipe pipe];
+    @try { [unzip launch]; [unzip waitUntilExit]; } @catch (NSException *e) {}
+    if (unzip.terminationStatus != 0) {
+        [fm removeItemAtPath:zipPath error:nil];
+        [fm removeItemAtPath:extractDir error:nil];
+        return @{@"success": @NO, @"error": @"Failed to extract app bundle."};
+    }
+
+    NSString *extractedApp = [extractDir stringByAppendingPathComponent:@"AntigravitySwitcher.app"];
+    if (![fm fileExistsAtPath:extractedApp]) {
+        // Fallback: search 1 level deep inside extracted folder
+        for (NSString *entry in [fm contentsOfDirectoryAtPath:extractDir error:nil]) {
+            NSString *sub = [extractDir stringByAppendingPathComponent:entry];
+            NSString *candidate = [sub stringByAppendingPathComponent:@"AntigravitySwitcher.app"];
+            if ([fm fileExistsAtPath:candidate]) {
+                extractedApp = candidate;
+                break;
+            }
+        }
+    }
+    if (![fm fileExistsAtPath:extractedApp]) {
+        [fm removeItemAtPath:zipPath error:nil];
+        [fm removeItemAtPath:extractDir error:nil];
+        return @{@"success": @NO, @"error": @"AntigravitySwitcher.app not found in downloaded archive."};
+    }
+
+    NSString *destApp = @"/Applications/AntigravitySwitcher.app";
+    [fm removeItemAtPath:destApp error:nil];
+    NSError *cpErr = nil;
+    if (![fm copyItemAtPath:extractedApp toPath:destApp error:&cpErr]) {
+        [fm removeItemAtPath:zipPath error:nil];
+        [fm removeItemAtPath:extractDir error:nil];
+        return @{@"success": @NO, @"error": cpErr.localizedDescription ?: @"Failed to install to /Applications."};
+    }
+
+    NSTask *xattr = [[NSTask alloc] init];
+    xattr.launchPath = @"/usr/bin/xattr";
+    xattr.arguments = @[@"-cr", destApp];
+    @try { [xattr launch]; [xattr waitUntilExit]; } @catch (NSException *e) {}
+
+    [fm removeItemAtPath:zipPath error:nil];
+    [fm removeItemAtPath:extractDir error:nil];
+
+    pid_t pid = getpid();
+    NSString *cmd = [NSString stringWithFormat:@"nohup sh -c 'while kill -0 %d 2>/dev/null; do sleep 0.1; done; sleep 0.2; /usr/bin/open -n \"%@\"' >/dev/null 2>&1 &", pid, destApp];
+    NSTask *relaunch = [[NSTask alloc] init];
+    relaunch.launchPath = @"/bin/sh";
+    relaunch.arguments = @[@"-c", cmd];
+    @try { [relaunch launch]; } @catch (NSException *e) {}
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        exit(0);
+    });
+
+    return @{@"success": @YES};
+}
+
+- (NSDictionary *)updateAppFromGitHub:(NSString *)repoSlug {
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    NSString *slug = [self normalizeGitHubRepoSlug:repoSlug];
+    if (!slug.length) {
+        slug = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"] ?: @""];
+    }
+    if (!slug.length) {
+        slug = @"toda93/antigravity-switcher";
+    }
+    NSArray<NSString *> *parts = [slug componentsSeparatedByString:@"/"];
+    if (parts.count != 2 || !parts[0].length || !parts[1].length || [slug rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return @{@"success": @NO, @"error": @"Vui lòng nhập GitHub repo dạng owner/repo (ví dụ: username/AntigravitySwitcher) trong Cài đặt."};
+    }
+
+    settings[@"github_update_repo"] = slug;
+    NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
+
+    NSString *apiUrlStr = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", slug];
+    NSURL *apiUrl = [NSURL URLWithString:apiUrlStr];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:apiUrl];
+    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"AntigravitySwitcher" forHTTPHeaderField:@"User-Agent"];
+    req.timeoutInterval = 20.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp) {
+        return @{@"success": @NO, @"error": httpErr ?: @"Không kết nối được tới GitHub."};
+    }
+    NSInteger status = [resp[@"status"] integerValue];
+    if (status == 404) {
+        return @{@"success": @NO, @"error": @"Chưa có GitHub Release nào trên repo này. Hãy tạo Release và đính kèm AntigravitySwitcher.zip (chạy make release)."};
+    }
+    if (status < 200 || status >= 300) {
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"GitHub API lỗi (HTTP %ld).", (long)status]};
+    }
+
+    NSDictionary *release = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    NSString *tagName = [release[@"tag_name"] isKindOfClass:[NSString class]] ? release[@"tag_name"] : @"";
+    NSString *latestVer = tagName;
+    if ([latestVer hasPrefix:@"v"] || [latestVer hasPrefix:@"V"]) {
+        latestVer = [latestVer substringFromIndex:1];
+    }
+    NSString *currentVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
+
+    if (latestVer.length > 0 && [currentVer compare:latestVer options:NSNumericSearch] != NSOrderedAscending) {
+        return @{
+            @"success": @YES,
+            @"up_to_date": @YES,
+            @"current_version": currentVer,
+            @"latest_version": latestVer
+        };
+    }
+
+    NSArray *assets = [release[@"assets"] isKindOfClass:[NSArray class]] ? release[@"assets"] : @[];
+    NSDictionary *zipAsset = nil;
+    for (NSDictionary *a in assets) {
+        NSString *name = [a[@"name"] isKindOfClass:[NSString class]] ? [a[@"name"] lowercaseString] : @"";
+        if ([name hasSuffix:@".zip"] && [name containsString:@"antigravityswitcher"]) {
+            zipAsset = a;
+            break;
+        }
+    }
+    if (!zipAsset) {
+        for (NSDictionary *a in assets) {
+            NSString *name = [a[@"name"] isKindOfClass:[NSString class]] ? [a[@"name"] lowercaseString] : @"";
+            if ([name hasSuffix:@".zip"]) {
+                zipAsset = a;
+                break;
+            }
+        }
+    }
+    NSString *downloadUrlStr = zipAsset[@"browser_download_url"];
+    if (![downloadUrlStr isKindOfClass:[NSString class]] || !downloadUrlStr.length) {
+        return @{@"success": @NO, @"error": @"Release chưa có file AntigravitySwitcher.zip. Hãy chạy make release và upload file zip lên GitHub Release."};
+    }
+
+    NSURL *dlUrl = [NSURL URLWithString:downloadUrlStr];
+    NSMutableURLRequest *dlReq = [NSMutableURLRequest requestWithURL:dlUrl];
+    [dlReq setValue:@"AntigravitySwitcher" forHTTPHeaderField:@"User-Agent"];
+    dlReq.timeoutInterval = 60.0;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSData *zipData = nil;
+    __block NSInteger dlStatus = 0;
+    __block NSError *dlErr = nil;
+
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]];
+    [[session dataTaskWithRequest:dlReq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        zipData = data;
+        dlStatus = [(NSHTTPURLResponse *)response statusCode];
+        dlErr = error;
+        dispatch_semaphore_signal(sem);
+    }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(65 * NSEC_PER_SEC)));
+    [session invalidateAndCancel];
+
+    if (dlErr || dlStatus < 200 || dlStatus >= 300 || zipData.length < 1024) {
+        return @{@"success": @NO, @"error": dlErr.localizedDescription ?: [NSString stringWithFormat:@"Tải bản cập nhật thất bại (HTTP %ld).", (long)dlStatus]};
+    }
+
+    NSDictionary *installRes = [self installAndRelaunchFromZipData:zipData];
+    if ([installRes[@"success"] boolValue]) {
+        return @{@"success": @YES, @"up_to_date": @NO, @"latest_version": latestVer};
+    }
+    return installRes;
+}
+
+- (NSDictionary *)updateAppFromLanPeer:(NSString *)host pin:(NSString *)pin {
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedHost.length || !trimmedPin.length) {
+        return @{@"success": @NO, @"error": @"Please enter Machine 1 IP and PIN."};
+    }
+
+    NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/app-bundle"];
+    if (!url) return @{@"success": @NO, @"error": @"Invalid host."};
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"GET";
+    [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+    req.timeoutInterval = 30.0;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSData *zipData = nil;
+    __block NSInteger status = 0;
+    __block NSError *reqErr = nil;
+
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]];
+    [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        zipData = data;
+        status = [(NSHTTPURLResponse *)response statusCode];
+        reqErr = error;
+        dispatch_semaphore_signal(sem);
+    }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(35 * NSEC_PER_SEC)));
+    [session invalidateAndCancel];
+
+    if (reqErr || status == 0) {
+        return @{@"success": @NO, @"error": reqErr.localizedDescription ?: @"Connection failed."};
+    }
+    if (status == 401) {
+        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+    }
+    if (status < 200 || status >= 300 || zipData.length < 1024) {
+        return @{@"success": @NO, @"error": [NSString stringWithFormat:@"Download failed (HTTP %ld)", (long)status]};
+    }
+
+    // Remember peer
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[@"lan_peer_host"] = trimmedHost;
+    NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
+    [self vaultSaveKey:@"lan_peer_pin" value:trimmedPin];
+
+    return [self installAndRelaunchFromZipData:zipData];
+}
+
+#pragma mark - 2-Way Custom Skill Sync (~/.gemini/config/skills)
+
+- (NSString *)customSkillsRootPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/config/skills"];
+}
+
+- (NSString *)skillsMetaFilePath {
+    return [self.appSupportDir stringByAppendingPathComponent:@"skills_meta.json"];
+}
+
+- (BOOL)isValidSkillName:(NSString *)name {
+    if (![name isKindOfClass:[NSString class]] || !name.length) return NO;
+    if ([name hasPrefix:@"."]) return NO;
+    if ([name containsString:@"/"] || [name containsString:@"\\"] || [name containsString:@".."]) return NO;
+    return YES;
+}
+
+- (BOOL)isValidRelativeSkillFilePath:(NSString *)relPath {
+    if (![relPath isKindOfClass:[NSString class]] || !relPath.length) return NO;
+    if ([relPath hasPrefix:@"/"] || [relPath containsString:@"\\"]) return NO;
+    NSArray<NSString *> *parts = [relPath componentsSeparatedByString:@"/"];
+    for (NSString *part in parts) {
+        if (!part.length || [part isEqualToString:@"."] || [part isEqualToString:@".."]) return NO;
+    }
+    return YES;
+}
+
+- (NSMutableDictionary *)loadSkillsMetaLocked {
+    NSString *path = [self skillsMetaFilePath];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data) {
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            return [obj mutableCopy];
+        }
+    }
+    return [NSMutableDictionary dictionary];
+}
+
+- (void)saveSkillsMetaLocked:(NSDictionary *)meta {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) {
+        [data writeToFile:[self skillsMetaFilePath] atomically:YES];
+    }
+}
+
+- (NSString *)computeSkillContentHash:(NSDictionary<NSString *, NSString *> *)files {
+    NSArray<NSString *> *sortedKeys = [[files allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableData *combined = [NSMutableData data];
+    for (NSString *relPath in sortedKeys) {
+        NSData *kData = [relPath dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+        NSData *vData = [files[relPath] dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+        uint8_t sep = 0;
+        [combined appendData:kData];
+        [combined appendBytes:&sep length:1];
+        [combined appendData:vData];
+        [combined appendBytes:&sep length:1];
+    }
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(combined.bytes, (CC_LONG)combined.length, hash);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", hash[i]];
+    }
+    return hex;
+}
+
+- (NSDictionary *)scanLocalSkillsDict {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self customSkillsRootPath];
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) {
+        return result;
+    }
+
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
+    if (!entries.count) return result;
+
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadSkillsMetaLocked];
+        BOOL metaChanged = NO;
+
+        for (NSString *skillName in [entries sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![self isValidSkillName:skillName]) continue;
+            NSString *skillDir = [root stringByAppendingPathComponent:skillName];
+            BOOL entryIsDir = NO;
+            if (![fm fileExistsAtPath:skillDir isDirectory:&entryIsDir] || !entryIsDir) continue;
+
+            NSMutableDictionary<NSString *, NSString *> *files = [NSMutableDictionary dictionary];
+            NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:skillDir];
+            NSString *relPath = nil;
+            while ((relPath = [enumerator nextObject])) {
+                if ([[relPath lastPathComponent] isEqualToString:@".DS_Store"]) continue;
+                if ([relPath hasPrefix:@"."]) continue;
+                if (![self isValidRelativeSkillFilePath:relPath]) continue;
+                NSString *fullPath = [skillDir stringByAppendingPathComponent:relPath];
+                NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+                if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+                unsigned long long fSize = [attrs[NSFileSize] unsignedLongLongValue];
+                if (fSize > 2 * 1024 * 1024) continue;
+                NSData *fData = [NSData dataWithContentsOfFile:fullPath];
+                if (!fData) continue;
+                NSString *text = [[NSString alloc] initWithData:fData encoding:NSUTF8StringEncoding];
+                if (!text) continue; // skip binary files
+                files[relPath] = text;
+            }
+
+            if (files.count == 0) continue;
+            NSString *hash = [self computeSkillContentHash:files];
+            NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+
+            NSInteger version = 1;
+            NSString *updatedAt = [self iso8601Now];
+            NSString *lastSyncedHash = @"";
+            NSInteger lastSyncedVer = 0;
+
+            if (prev) {
+                version = MAX(1, [prev[@"version"] integerValue]);
+                updatedAt = prev[@"updated_at"] ?: updatedAt;
+                lastSyncedHash = [prev[@"last_synced_hash"] isKindOfClass:[NSString class]] ? prev[@"last_synced_hash"] : @"";
+                lastSyncedVer = [prev[@"last_synced_version"] integerValue];
+                if (![prev[@"content_hash"] isEqualToString:hash]) {
+                    version += 1;
+                    updatedAt = [self iso8601Now];
+                    metaChanged = YES;
+                }
+            } else {
+                metaChanged = YES;
+            }
+
+            meta[skillName] = @{
+                @"version": @(version),
+                @"content_hash": hash,
+                @"updated_at": updatedAt,
+                @"last_synced_hash": lastSyncedHash,
+                @"last_synced_version": @(lastSyncedVer)
+            };
+
+            result[skillName] = @{
+                @"name": skillName,
+                @"version": @(version),
+                @"content_hash": hash,
+                @"updated_at": updatedAt,
+                @"last_synced_hash": lastSyncedHash,
+                @"last_synced_version": @(lastSyncedVer),
+                @"files": files
+            };
+        }
+
+        if (metaChanged) {
+            [self saveSkillsMetaLocked:meta];
+        }
+    }
+
+    return result;
+}
+
+- (BOOL)writeLocalSkill:(NSString *)skillName files:(NSDictionary *)files version:(NSInteger)version contentHash:(NSString *)hash markSynced:(BOOL)markSynced {
+    if (![self isValidSkillName:skillName] || !files.count) return NO;
+    for (NSString *relPath in files.allKeys) {
+        if (![self isValidRelativeSkillFilePath:relPath]) return NO;
+        if (![files[relPath] isKindOfClass:[NSString class]]) return NO;
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self customSkillsRootPath];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString *skillDir = [root stringByAppendingPathComponent:skillName];
+    [fm removeItemAtPath:skillDir error:nil];
+    if (![fm createDirectoryAtPath:skillDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        return NO;
+    }
+
+    for (NSString *relPath in files.allKeys) {
+        NSString *fullPath = [skillDir stringByAppendingPathComponent:relPath];
+        NSString *parent = [fullPath stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *content = files[relPath];
+        NSError *wErr = nil;
+        if (![content writeToFile:fullPath atomically:YES encoding:NSUTF8StringEncoding error:&wErr]) {
+            return NO;
+        }
+    }
+
+    NSString *finalHash = hash.length ? hash : [self computeSkillContentHash:files];
+    NSInteger finalVer = MAX(1, version);
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadSkillsMetaLocked];
+        NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+        NSString *lastSyncedHash = markSynced ? finalHash : (prev[@"last_synced_hash"] ?: @"");
+        NSInteger lastSyncedVer = markSynced ? finalVer : [prev[@"last_synced_version"] integerValue];
+        meta[skillName] = @{
+            @"version": @(finalVer),
+            @"content_hash": finalHash,
+            @"updated_at": [self iso8601Now],
+            @"last_synced_hash": lastSyncedHash,
+            @"last_synced_version": @(lastSyncedVer)
+        };
+        [self saveSkillsMetaLocked:meta];
+    }
+    return YES;
+}
+
+- (void)markLocalSkillSynced:(NSString *)skillName version:(NSInteger)version contentHash:(NSString *)hash {
+    if (![self isValidSkillName:skillName] || !hash.length) return;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadSkillsMetaLocked];
+        NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+        NSInteger finalVer = MAX(1, version);
+        meta[skillName] = @{
+            @"version": @(finalVer),
+            @"content_hash": hash,
+            @"updated_at": prev[@"updated_at"] ?: [self iso8601Now],
+            @"last_synced_hash": hash,
+            @"last_synced_version": @(finalVer)
+        };
+        [self saveSkillsMetaLocked:meta];
+    }
+}
+
+- (NSDictionary *)listLocalSkills {
+    return @{@"success": @YES, @"skills": [self scanLocalSkillsDict]};
+}
+
+- (NSDictionary *)compareSkillsWithPeer:(NSString *)host pin:(NSString *)pin {
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedHost.length) {
+        return @{@"success": @NO, @"error": @"Please enter the source machine IP or Cloudflare URL."};
+    }
+    if (!trimmedPin.length) {
+        return @{@"success": @NO, @"error": @"Please enter the 6-digit Sync PIN."};
+    }
+
+    NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/skills"];
+    if (!url) {
+        return @{@"success": @NO, @"error": @"Invalid IP or URL format."};
+    }
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"GET";
+    [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+    req.timeoutInterval = 20.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp) {
+        return @{@"success": @NO, @"error": httpErr ?: @"Could not connect to peer."};
+    }
+    NSInteger status = [resp[@"status"] integerValue];
+    NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    if (status == 401) {
+        return @{@"success": @NO, @"error": @"Invalid Sync PIN."};
+    }
+    if (status == 404) {
+        return @{@"success": @NO, @"error": @"Máy kia chưa cập nhật bản hỗ trợ Skill Sync. Hãy bấm ⬇ Cập nhật App trên máy kia."};
+    }
+    if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Skill compare failed (HTTP %ld)", (long)status]};
+    }
+
+    // Remember peer host & PIN
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[@"lan_peer_host"] = trimmedHost;
+    NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
+    [self vaultSaveKey:@"lan_peer_pin" value:trimmedPin];
+
+    NSDictionary *remoteSkills = [json[@"skills"] isKindOfClass:[NSDictionary class]] ? json[@"skills"] : @{};
+    NSString *remoteMachine = [json[@"machine_name"] isKindOfClass:[NSString class]] ? json[@"machine_name"] : trimmedHost;
+    NSDictionary *localSkills = [self scanLocalSkillsDict];
+
+    NSMutableSet<NSString *> *allNames = [NSMutableSet setWithArray:localSkills.allKeys];
+    [allNames addObjectsFromArray:remoteSkills.allKeys];
+    NSArray<NSString *> *sortedNames = [[allNames allObjects] sortedArrayUsingSelector:@selector(compare:)];
+
+    NSMutableArray *autoPull = [NSMutableArray array];
+    NSMutableArray *autoPush = [NSMutableArray array];
+    NSMutableArray *same = [NSMutableArray array];
+    NSMutableArray *conflicts = [NSMutableArray array];
+
+    for (NSString *name in sortedNames) {
+        NSDictionary *l = localSkills[name];
+        NSDictionary *r = remoteSkills[name];
+        if (!l && r) {
+            [autoPull addObject:@{
+                @"name": name,
+                @"remote_version": r[@"version"] ?: @1,
+                @"content_hash": r[@"content_hash"] ?: @"",
+                @"files": r[@"files"] ?: @{}
+            }];
+        } else if (l && !r) {
+            [autoPush addObject:@{
+                @"name": name,
+                @"local_version": l[@"version"] ?: @1,
+                @"content_hash": l[@"content_hash"] ?: @"",
+                @"files": l[@"files"] ?: @{}
+            }];
+        } else if (l && r) {
+            NSString *lHash = l[@"content_hash"] ?: @"";
+            NSString *rHash = r[@"content_hash"] ?: @"";
+            NSInteger lVer = [l[@"version"] integerValue];
+            NSInteger rVer = [r[@"version"] integerValue];
+            if ([lHash isEqualToString:rHash]) {
+                [same addObject:@{
+                    @"name": name,
+                    @"version": @(MAX(lVer, rVer)),
+                    @"content_hash": lHash
+                }];
+            } else {
+                NSString *lastSyncedHash = l[@"last_synced_hash"] ?: @"";
+                if (lastSyncedHash.length > 0 && [lHash isEqualToString:lastSyncedHash] && ![rHash isEqualToString:lastSyncedHash]) {
+                    [autoPull addObject:@{
+                        @"name": name,
+                        @"remote_version": r[@"version"] ?: @1,
+                        @"content_hash": rHash,
+                        @"files": r[@"files"] ?: @{}
+                    }];
+                } else if (lastSyncedHash.length > 0 && [rHash isEqualToString:lastSyncedHash] && ![lHash isEqualToString:lastSyncedHash]) {
+                    [autoPush addObject:@{
+                        @"name": name,
+                        @"local_version": l[@"version"] ?: @1,
+                        @"content_hash": lHash,
+                        @"files": l[@"files"] ?: @{}
+                    }];
+                } else {
+                    [conflicts addObject:@{
+                        @"name": name,
+                        @"local": l,
+                        @"remote": r
+                    }];
+                }
+            }
+        }
+    }
+
+    return @{
+        @"success": @YES,
+        @"remote_machine": remoteMachine,
+        @"local_machine": [NSProcessInfo processInfo].hostName ?: @"Local Mac",
+        @"auto_pull": autoPull,
+        @"auto_push": autoPush,
+        @"same": same,
+        @"conflicts": conflicts
+    };
+}
+
+- (NSDictionary *)applySkillsSyncWithPeer:(NSString *)host pin:(NSString *)pin resolutions:(NSDictionary *)resolutions {
+    NSDictionary *cmp = [self compareSkillsWithPeer:host pin:pin];
+    if (![cmp[@"success"] boolValue]) {
+        return cmp;
+    }
+
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    NSMutableArray *toWriteLocal = [NSMutableArray array];
+    NSMutableArray *toMarkLocalSame = [NSMutableArray array];
+    NSMutableArray *toPushRemote = [NSMutableArray array];
+    NSMutableArray *toMarkRemoteSame = [NSMutableArray array];
+
+    NSInteger pulledCount = 0;
+    NSInteger pushedCount = 0;
+    NSInteger sameCount = 0;
+    NSInteger resolvedCount = 0;
+    NSInteger skippedCount = 0;
+
+    for (NSDictionary *item in cmp[@"auto_pull"]) {
+        NSString *name = item[@"name"];
+        NSInteger ver = MAX(1, [item[@"remote_version"] integerValue]);
+        NSString *hash = item[@"content_hash"] ?: @"";
+        NSDictionary *files = item[@"files"] ?: @{};
+        [toWriteLocal addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash, @"files": files}];
+        [toMarkRemoteSame addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash}];
+        pulledCount++;
+    }
+
+    for (NSDictionary *item in cmp[@"auto_push"]) {
+        NSString *name = item[@"name"];
+        NSInteger ver = MAX(1, [item[@"local_version"] integerValue]);
+        NSString *hash = item[@"content_hash"] ?: @"";
+        NSDictionary *files = item[@"files"] ?: @{};
+        [toPushRemote addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash, @"files": files}];
+        [toMarkLocalSame addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash}];
+        pushedCount++;
+    }
+
+    for (NSDictionary *item in cmp[@"same"]) {
+        NSString *name = item[@"name"];
+        NSInteger ver = MAX(1, [item[@"version"] integerValue]);
+        NSString *hash = item[@"content_hash"] ?: @"";
+        [toMarkLocalSame addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash}];
+        [toMarkRemoteSame addObject:@{@"name": name, @"version": @(ver), @"content_hash": hash}];
+        sameCount++;
+    }
+
+    for (NSDictionary *c in cmp[@"conflicts"]) {
+        NSString *name = c[@"name"];
+        NSDictionary *l = c[@"local"];
+        NSDictionary *r = c[@"remote"];
+        NSString *choice = [resolutions[name] isKindOfClass:[NSString class]] ? resolutions[name] : @"skip";
+        NSInteger mergedVer = MAX([l[@"version"] integerValue], [r[@"version"] integerValue]) + 1;
+
+        if ([choice isEqualToString:@"use_local"]) {
+            NSString *hash = l[@"content_hash"] ?: @"";
+            [toPushRemote addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": hash, @"files": l[@"files"] ?: @{}}];
+            [toMarkLocalSame addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": hash}];
+            resolvedCount++;
+        } else if ([choice isEqualToString:@"use_remote"]) {
+            NSString *hash = r[@"content_hash"] ?: @"";
+            [toWriteLocal addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": hash, @"files": r[@"files"] ?: @{}}];
+            [toMarkRemoteSame addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": hash}];
+            resolvedCount++;
+        } else {
+            skippedCount++;
+        }
+    }
+
+    if (toPushRemote.count > 0 || toMarkRemoteSame.count > 0) {
+        NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/skills/apply"];
+        if (!url) return @{@"success": @NO, @"error": @"Invalid host."};
+        NSDictionary *payload = @{
+            @"skills": toPushRemote,
+            @"mark_same": toMarkRemoteSame
+        };
+        NSData *bodyData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = bodyData;
+        req.timeoutInterval = 30.0;
+
+        NSString *httpErr = nil;
+        NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+        if (!resp) {
+            return @{@"success": @NO, @"error": httpErr ?: @"Failed to push skills to peer."};
+        }
+        NSInteger status = [resp[@"status"] integerValue];
+        NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+        if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+            return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:@"Remote apply failed (HTTP %ld)", (long)status]};
+        }
+    }
+
+    for (NSDictionary *sk in toWriteLocal) {
+        [self writeLocalSkill:sk[@"name"] files:sk[@"files"] version:[sk[@"version"] integerValue] contentHash:sk[@"content_hash"] markSynced:YES];
+    }
+    for (NSDictionary *sk in toMarkLocalSame) {
+        [self markLocalSkillSynced:sk[@"name"] version:[sk[@"version"] integerValue] contentHash:sk[@"content_hash"]];
+    }
+
+    return @{
+        @"success": @YES,
+        @"pulled": @(pulledCount),
+        @"pushed": @(pushedCount),
+        @"resolved": @(resolvedCount),
+        @"same": @(sameCount),
+        @"skipped": @(skippedCount)
+    };
+}
+
+@end

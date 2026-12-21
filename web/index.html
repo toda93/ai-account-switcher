@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antigravity Switcher</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">AG</div>
+        <div>
+          <h1 data-i18n="appTitle">Antigravity Switcher</h1>
+          <div class="ide-status" id="ide-status-pill">
+            <span class="dot"></span>
+            <span id="ide-status-text">Checking...</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btn-lang-toggle" title="Switch Language (VI / EN)" style="font-size:11px;font-weight:700;width:auto;padding:0 7px;">VI</button>
+        <button class="icon-btn" id="btn-lan-sync" title="LAN Sync">⇄</button>
+        <button class="icon-btn" id="btn-refresh-all" title="Refresh All">↻</button>
+        <button class="icon-btn" id="btn-settings" title="Settings">⚙</button>
+        <button class="icon-btn" id="btn-detach" title="Open Window">⤢</button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- Active Account Hero -->
+      <section class="hero-card" id="active-hero"></section>
+
+      <!-- Action & Search Bar -->
+      <section class="toolbar">
+        <input type="text" id="search-input" class="search-input" placeholder="Tìm email hoặc nhãn..." />
+        <div class="toolbar-btns">
+          <button class="btn btn-toggle" id="btn-toggle-autoswitch">⚡ Auto: BẬT</button>
+          <button class="btn btn-secondary" id="btn-smart-switch" data-i18n="smartSwitch">⚡ Smart Switch</button>
+          <button class="btn btn-primary" id="btn-import-session" data-i18n="importSession">+ Lấy phiên hiện tại</button>
+        </div>
+      </section>
+
+      <!-- Accounts List -->
+      <section class="accounts-grid" id="accounts-list"></section>
+    </main>
+  </div>
+
+  <!-- Edit Account Modal -->
+  <div class="modal-backdrop hidden" id="edit-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 data-i18n="editAccount">Cài đặt tài khoản</h2>
+        <button class="icon-btn" onclick="closeModal('edit-modal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtitle" id="edit-email"></p>
+        <label class="field">
+          <span data-i18n="labelName">Nhãn (ví dụ: Work, Personal)</span>
+          <input type="text" id="edit-label-input" maxlength="40" />
+        </label>
+        <label class="field">
+          <span data-i18n="accountPriority">Độ ưu tiên tài khoản</span>
+          <select id="edit-priority-input">
+            <option value="1" data-i18n="prio1">1 - Cao nhất (Family / Ưu tiên)</option>
+            <option value="2" data-i18n="prio2">2 - Cao</option>
+            <option value="3" data-i18n="prio3">3 - Bình thường (Mặc định)</option>
+            <option value="4" data-i18n="prio4">4 - Thấp</option>
+            <option value="5" data-i18n="prio5">5 - Dự phòng</option>
+          </select>
+        </label>
+        <label class="field">
+          <span data-i18n="tierOverrideLabel">Loại gói (Phân biệt Pro Paid / Pro Trial)</span>
+          <select id="edit-tier-input">
+            <option value="auto" data-i18n="tierAuto">Tự động (theo Google API)</option>
+            <option value="ultra">Ultra</option>
+            <option value="pro_paid">Pro Paid</option>
+            <option value="pro_trial">Pro Trial</option>
+            <option value="free">Free</option>
+          </select>
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="edit-protected-input" />
+          <span data-i18n="protectAccount">Bảo vệ tài khoản (không cho xóa nhầm)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('edit-modal')" data-i18n="cancel">Hủy</button>
+        <button class="btn btn-primary" id="btn-save-edit" data-i18n="save">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 data-i18n="settings">Cài đặt</h2>
+        <button class="icon-btn" onclick="closeModal('settings-modal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span data-i18n="language">Ngôn ngữ</span>
+          <select id="set-locale">
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+
+        <label class="checkbox-field">
+          <input type="checkbox" id="set-launch-login" />
+          <span data-i18n="launchAtLogin">Khởi động cùng macOS</span>
+        </label>
+
+        <label class="checkbox-field">
+          <input type="checkbox" id="set-relaunch-ide" />
+          <span data-i18n="relaunchAfterSwitch">Tự mở lại Antigravity sau khi chuyển tài khoản</span>
+        </label>
+
+        <label class="checkbox-field">
+          <input type="checkbox" id="set-auto-import" />
+          <span data-i18n="autoImportNew">Tự động lưu khi đăng nhập tài khoản mới</span>
+        </label>
+
+        <label class="checkbox-field">
+          <input type="checkbox" id="set-auto-quota" />
+          <span data-i18n="autoCheckQuota">Tự động kiểm tra quota định kỳ</span>
+        </label>
+
+        <label class="field">
+          <span data-i18n="checkInterval">Chu kỳ kiểm tra (phút)</span>
+          <select id="set-interval">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="5">5</option>
+            <option value="10">10</option>
+            <option value="20">20</option>
+            <option value="30">30</option>
+            <option value="60">60</option>
+          </select>
+        </label>
+
+        <hr class="divider" />
+        <p class="section-note" data-i18n="priorityNote">Ưu tiên Tài khoản & Model (tự giữ tài khoản cao nhất đến khi hết quota rồi mới switch)</p>
+        <label class="field">
+          <span data-i18n="tierPriority">Thứ tự ưu tiên Tài khoản (cách nhau dấu phẩy)</span>
+          <input type="text" id="set-tier-priority" placeholder="ultra, pro_paid, pro_trial, free" />
+        </label>
+        <label class="field">
+          <span data-i18n="modelPriority">Thứ tự ưu tiên Model (cách nhau dấu phẩy)</span>
+          <input type="text" id="set-model-priority" placeholder="neon, hydrogen" />
+        </label>
+        <label class="field">
+          <span data-i18n="modelMode">Chế độ Model (Mode)</span>
+          <select id="set-model-mode">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="set-auto-switch" />
+          <span data-i18n="autoSwitchExhausted">Tự động switch khi tài khoản hiện tại hết quota</span>
+        </label>
+        <label class="field">
+          <span data-i18n="switchThreshold">Ngưỡng % còn lại để tự switch</span>
+          <select id="set-switch-threshold">
+            <option value="0" data-i18n="thresholdZero">0% (Hết sạch)</option>
+            <option value="5">5%</option>
+            <option value="10" data-i18n="thresholdDefault">10% (Mặc định)</option>
+            <option value="15">15%</option>
+            <option value="20">20%</option>
+          </select>
+        </label>
+
+        <hr class="divider" />
+        <p class="section-note" data-i18n="cfNote">Cloudflare Tunnel (để sync giữa 2 máy khác mạng; để trống Token nếu muốn dùng TryCloudflare tự động)</p>
+        <label class="field">
+          <span data-i18n="cfTokenLabel">Cloudflare Tunnel Token (tùy chọn)</span>
+          <input type="password" id="set-cf-token" placeholder="eyJhIjoi..." />
+        </label>
+        <label class="field">
+          <span data-i18n="cfDomainLabel">Cloudflare Domain (khi dùng Token)</span>
+          <input type="text" id="set-cf-domain" placeholder="https://sync.yourdomain.com" />
+        </label>
+
+        <hr class="divider" />
+        <p class="section-note" data-i18n="githubUpdateNote">Cập nhật tự động từ GitHub Releases (dùng chung cho mọi máy, không cần cập nhật qua LAN)</p>
+        <label class="field">
+          <span data-i18n="githubRepoLabel">GitHub Repository (owner/repo)</span>
+          <input type="text" id="set-github-repo" placeholder="toda93/antigravity-switcher" />
+        </label>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="section-note" id="app-version-label" style="font-family:monospace;">v1.0.0</span>
+          <button class="btn btn-secondary btn-sm" id="btn-update-github" data-i18n="updateFromGitHub">⬇ Cập nhật từ GitHub</button>
+        </div>
+
+        <div class="settings-links">
+          <button class="btn btn-secondary btn-sm" id="btn-open-data" data-i18n="openDataDir">Mở thư mục dữ liệu</button>
+          <button class="btn btn-secondary btn-sm" id="btn-google-perms" data-i18n="googlePerms">Quyền tài khoản Google</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('settings-modal')" data-i18n="cancel">Hủy</button>
+        <button class="btn btn-primary" id="btn-save-settings" data-i18n="save">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAN Sync Modal -->
+  <div class="modal-backdrop hidden" id="lan-modal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 data-i18n="lanSyncTitle">Đồng bộ mạng nội bộ (LAN Sync)</h2>
+        <button class="icon-btn" onclick="closeModal('lan-modal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="section-note" data-i18n="lanServerNote">Máy nguồn (Máy 1): Bật chia sẻ để máy khác trong cùng Wi-Fi/LAN lấy danh sách tài khoản.</p>
+        <label class="checkbox-field">
+          <input type="checkbox" id="lan-enabled" />
+          <span data-i18n="lanEnableShare">Bật chia sẻ qua mạng LAN</span>
+        </label>
+        <div class="field" style="display:flex;flex-direction:row;gap:8px;align-items:center;">
+          <input type="text" id="lan-address" readonly style="flex:1;font-family:monospace;" />
+          <button class="btn btn-secondary btn-sm" id="btn-copy-lan-ip" data-i18n="copy">Copy</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label class="checkbox-field">
+            <input type="checkbox" id="cf-enabled" />
+            <span data-i18n="cfEnableShare">Mở Cloudflare Tunnel (Sync ngoài LAN)</span>
+          </label>
+          <button class="btn btn-secondary btn-sm" id="btn-cf-login" data-i18n="cfLoginBtn">☁️ Đăng nhập Cloudflare (1-click)</button>
+        </div>
+        <div class="field hidden" id="cf-address-row" style="display:none;flex-direction:row;gap:8px;align-items:center;">
+          <input type="text" id="cf-address" readonly style="flex:1;font-family:monospace;" placeholder="Đang khởi tạo domain Cloudflare..." />
+          <button class="btn btn-secondary btn-sm" id="btn-copy-cf-url" data-i18n="copy">Copy</button>
+        </div>
+        <div class="field" style="display:flex;flex-direction:row;gap:8px;align-items:center;">
+          <span style="min-width:75px;" data-i18n="syncPin">Mã PIN:</span>
+          <input type="text" id="lan-server-pin" readonly style="flex:1;font-family:monospace;font-weight:700;letter-spacing:2px;" />
+          <button class="btn btn-secondary btn-sm" id="btn-regen-pin" data-i18n="regenPin">Đổi PIN</button>
+        </div>
+
+        <hr class="divider" />
+        <p class="section-note" data-i18n="lanClientNote">Máy nhận (Máy 2): Nhập IP và Mã PIN của Máy 1 để đồng bộ tài khoản sang máy này.</p>
+        <label class="field">
+          <span data-i18n="peerIpLabel">IP hoặc Cloudflare URL của Máy 1</span>
+          <input type="text" id="lan-peer-host" placeholder="192.168.1.100 hoặc https://..." />
+        </label>
+        <label class="field">
+          <span data-i18n="peerPinLabel">Mã PIN của Máy 1</span>
+          <input type="text" id="lan-peer-pin" placeholder="123456" maxlength="12" />
+        </label>
+      </div>
+      <div class="modal-footer lan-modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('lan-modal')" data-i18n="close">Đóng</button>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-secondary" id="btn-sync-skills" data-i18n="syncSkills">🧩 Đồng bộ Skills</button>
+          <button class="btn btn-primary" id="btn-sync-from-peer" data-i18n="syncNow">Đồng bộ Acc</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Skills Compare & Diff Modal -->
+  <div class="modal-backdrop hidden" id="skills-compare-modal">
+    <div class="modal modal-compare">
+      <div class="modal-header">
+        <h2 data-i18n="skillsCompareTitle">So sánh &amp; Đồng bộ Skills (2 chiều)</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-secondary btn-sm" id="btn-skills-detach" title="Mở rộng cửa sổ">⤢</button>
+          <button class="icon-btn" onclick="closeModal('skills-compare-modal')">✕</button>
+        </div>
+      </div>
+      <div class="modal-body compare-body">
+        <div class="compare-summary" id="skills-sync-summary"></div>
+        <div class="compare-tabs" id="skills-conflict-tabs"></div>
+        <div class="compare-toolbar">
+          <div class="compare-toolbar-left">
+            <select id="skills-file-select" class="compare-select"></select>
+            <div class="compare-view-toggle">
+              <button class="btn btn-secondary btn-sm active" id="btn-diff-split" data-i18n="diffSplit">2 cột</button>
+              <button class="btn btn-secondary btn-sm" id="btn-diff-unified" data-i18n="diffUnified">1 cột</button>
+            </div>
+          </div>
+          <div class="compare-resolution-btns">
+            <button class="btn btn-secondary btn-sm" id="btn-resolve-local" data-i18n="keepLocal">← Giữ máy này</button>
+            <button class="btn btn-secondary btn-sm" id="btn-resolve-remote" data-i18n="useRemote">→ Dùng máy kia</button>
+            <button class="btn btn-secondary btn-sm" id="btn-resolve-skip" data-i18n="skipSkill">Bỏ qua</button>
+          </div>
+        </div>
+        <div class="diff-viewer" id="skills-diff-viewer"></div>
+      </div>
+      <div class="modal-footer compare-footer">
+        <span class="compare-status" id="skills-resolve-status"></span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-secondary" onclick="closeModal('skills-compare-modal')" data-i18n="cancel">Hủy</button>
+          <button class="btn btn-primary" id="btn-apply-skills-sync" data-i18n="applySkillsSync">Áp dụng &amp; Đồng bộ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="js/app.js"></script>
+</body>
+</html>

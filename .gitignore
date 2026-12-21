@@ -1,0 +1,35 @@
+# macOS metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# Build & release artifacts
+AntigravitySwitcher.app/
+*.app/
+*.zip
+*.dmg
+*.pkg
+build/
+dist/
+
+# Local secrets, configs & user data
+oauth.local
+.env
+.env.*
+*.pem
+*.key
+*.p12
+accounts.json
+settings.json
+skills_meta.json
+*.db
+*.sqlite*
+*.log
+
+# IDE & editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
