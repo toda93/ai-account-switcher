@@ -487,7 +487,14 @@ function formatResetTime(resetAt) {
   const hrs = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
   const hhmm = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const dur = hrs > 0 ? `${hrs}h${mins > 0 ? mins + 'm' : ''}` : `${mins}m`;
+  let dur;
+  if (hrs >= 24) {
+    const days = Math.floor(hrs / 24);
+    const remHrs = hrs % 24;
+    dur = remHrs > 0 ? `${days}d${remHrs}h` : `${days}d`;
+  } else {
+    dur = hrs > 0 ? `${hrs}h${mins > 0 ? mins + 'm' : ''}` : `${mins}m`;
+  }
   return `${dur} (${hhmm})`;
 }
 
@@ -824,6 +831,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('tab-chatgpt-skills').addEventListener('click', () => switchMainTab('chatgpt-skills'));
 
   document.getElementById('chatgpt-search-input').addEventListener('input', renderChatGPT);
+  document.getElementById('btn-chatgpt-refresh-all').addEventListener('click', refreshAllChatGPTAccounts);
+  document.getElementById('btn-chatgpt-new-login').addEventListener('click', prepareNewChatGPTLogin);
   document.getElementById('btn-chatgpt-import').addEventListener('click', importChatGPTSession);
   document.getElementById('btn-chatgpt-sync').addEventListener('click', async () => {
     const st = await nativeCall('getLanSyncStatus');
@@ -1270,8 +1279,12 @@ function renderChatGPT() {
             ${activeAcc.label ? `<span class="badge">${escapeHtml(activeAcc.label)}</span>` : ''}
           </div>
         </div>
-        <button class="btn btn-secondary btn-sm" onclick="relaunchChatGPT()">${t('chatgptRelaunch')}</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-secondary btn-sm" onclick="refreshChatGPTAccount('${activeAcc.id}')">${t('refreshBtn')}</button>
+          <button class="btn btn-secondary btn-sm" onclick="relaunchChatGPT()">${t('chatgptRelaunch')}</button>
+        </div>
       </div>
+      ${renderQuotaHtml(activeAcc.quota, 6)}
     `;
   }
 
@@ -1296,14 +1309,17 @@ function renderChatGPT() {
             <div class="hero-meta">
               ${isActive ? `<span class="badge badge-active">${t('active')}</span>` : ''}
               ${acc.plan_type ? `<span class="badge badge-tier">${escapeHtml(acc.plan_type.toUpperCase())}</span>` : ''}
+              ${acc.limit_reached ? `<span class="badge badge-danger">LIMIT</span>` : ''}
               ${acc.source_machine ? `<span class="badge badge-machine">💻 ${escapeHtml(acc.source_machine)}</span>` : ''}
               ${acc.label ? `<span class="badge">${escapeHtml(acc.label)}</span>` : ''}
               ${acc.protected ? `<span class="badge">🔒 ${t('protected')}</span>` : ''}
             </div>
           </div>
         </div>
+        ${renderQuotaHtml(acc.quota, 6)}
         <div class="card-actions">
           ${!isActive ? `<button class="btn btn-primary btn-sm" onclick="switchChatGPTAccount('${acc.id}')">${t('switchBtn')}</button>` : ''}
+          <button class="btn btn-secondary btn-sm" onclick="refreshChatGPTAccount('${acc.id}')">${t('refreshBtn')}</button>
           <button class="btn btn-secondary btn-sm" onclick="openChatGPTEditModal('${acc.id}')">${t('editBtn')}</button>
           ${!acc.protected ? `<button class="btn btn-danger btn-sm" onclick="deleteChatGPTAccount('${acc.id}')">${t('deleteBtn')}</button>` : ''}
         </div>
@@ -1317,8 +1333,59 @@ async function importChatGPTSession() {
   if (res.success) {
     showToast(t('toastImported').replace('{email}', res.account.email), 'success');
     await loadChatGPTAccounts();
+    if (res.account && res.account.id) {
+      await refreshChatGPTAccount(res.account.id);
+    }
   } else {
     showToast(res.error || t('toastImportFailed'), 'error');
+  }
+}
+
+async function prepareNewChatGPTLogin() {
+  const btn = document.getElementById('btn-chatgpt-new-login');
+  if (btn) btn.disabled = true;
+  showToast(state.locale === 'en' ? 'Backing up current session & opening ChatGPT login...' : 'Đang lưu phiên hiện tại & mở màn hình đăng nhập ChatGPT...', 'info');
+  try {
+    const res = await nativeCall('prepareNewChatGPTLogin');
+    if (res && res.success) {
+      showToast(state.locale === 'en' ? 'Sign in to the new account in ChatGPT, then click "+ Import current".' : 'Hãy đăng nhập acc mới trong ChatGPT, sau đó bấm "+ Lấy phiên hiện tại".', 'success');
+      await loadChatGPTAccounts();
+    } else {
+      showToast((res && res.error) || t('toastSwitchFailed'), 'error');
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshChatGPTAccount(accountId) {
+  showToast(state.locale === 'en' ? 'Refreshing ChatGPT quota...' : 'Đang lấy quota ChatGPT...', 'info');
+  const res = await nativeCall('refreshChatGPTAccount', { accountId });
+  if (res.success) {
+    await loadChatGPTAccounts();
+    showToast(state.locale === 'en' ? 'ChatGPT quota updated!' : 'Đã cập nhật quota ChatGPT!', 'success');
+  } else {
+    showToast(res.error || (state.locale === 'en' ? 'Failed to fetch ChatGPT quota' : 'Không lấy được quota ChatGPT'), 'error');
+  }
+}
+
+async function refreshAllChatGPTAccounts() {
+  const btn = document.getElementById('btn-chatgpt-refresh-all');
+  if (btn) btn.disabled = true;
+  showToast(state.locale === 'en' ? 'Refreshing all ChatGPT quotas...' : 'Đang cập nhật quota tất cả ChatGPT...', 'info');
+  try {
+    const res = await nativeCall('refreshAllChatGPTAccounts');
+    await loadChatGPTAccounts();
+    if (res && res.success) {
+      const ok = res.refreshed_count || 0;
+      const tot = res.total_count || 0;
+      const msg = state.locale === 'en'
+        ? `Updated ${ok}/${tot} ChatGPT quotas`
+        : `Đã cập nhật ${ok}/${tot} tài khoản ChatGPT`;
+      showToast(msg, ok > 0 || tot === 0 ? 'success' : 'error');
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

@@ -52,6 +52,9 @@ typedef void (^SwitcherEventBlock)(NSString *eventName, NSDictionary *data);
 // ChatGPT (Codex Desktop) Accounts & Skills
 - (NSDictionary *)listChatGPTAccounts;
 - (NSDictionary *)importCurrentChatGPTSession;
+- (NSDictionary *)prepareNewChatGPTLogin;
+- (NSDictionary *)refreshChatGPTAccount:(NSString *)accountId;
+- (NSDictionary *)refreshAllChatGPTAccounts;
 - (NSDictionary *)switchToChatGPTAccount:(NSString *)accountId;
 - (NSDictionary *)deleteChatGPTAccount:(NSString *)accountId;
 - (NSDictionary *)updateChatGPTAccountMeta:(NSString *)accountId label:(NSString *)label isProtected:(BOOL)isProtected;

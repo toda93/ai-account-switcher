@@ -30,9 +30,10 @@
   - Chuyển đổi an toàn: chờ `language_server` thoát hẳn, ghi cả store `unified` & `legacy`, tự tạo marker `~/.gemini/antigravity-unified-session` và bỏ qua popup onboarding.
   - **Đọc quota live:** Gọi trực tiếp local RPC của `language_server` (`GetUserStatus` + `RetrieveUserQuotaSummary`) để lấy chính xác % còn lại & thời gian reset của cả **Weekly** và **5h** (cả nhóm **Gemini** lẫn **Claude/GPT**), tự fallback sang CloudCode API khi không phải tài khoản đang mở.
   - **Smart / Auto Switch:** Cấu hình thứ tự ưu tiên **Tier** (`ultra` → `pro_paid` → `pro_trial` → `free`), **Model** (`neon` → `hydrogen`), chế độ **Low / Medium / High**, ưu tiên từng tài khoản (`1`–`5`) và nút **`⚡ Auto: BẬT/TẮT`** ngay thanh công cụ.
-- **Chuyển đổi tài khoản ChatGPT (Codex Desktop)**
-  - Hỗ trợ trực tiếp **`/Applications/ChatGPT.app`** (bundle `com.openai.codex`), sao lưu `~/.codex/auth.json` an toàn trong **macOS Keychain**.
-  - Hiển thị `email`, loại gói (`FREE` / `PLUS` / `TEAM`...), nhãn và tên máy nguồn.
+- **Chuyển đổi tài khoản & xem Quota live cho ChatGPT (Codex Desktop)**
+  - Hỗ trợ trực tiếp **`/Applications/ChatGPT.app`** (bundle `com.openai.codex`), sao lưu `~/.codex/auth.json` an toàn trong **macOS Keychain** theo cơ chế chia nhỏ (`chunked storage`) để không bao giờ bị cắt dữ liệu khi token > 4 KB.
+  - **Đọc quota live:** Gọi `https://chatgpt.com/backend-api/wham/usage` để hiển thị **`5h Limit`**, **`Weekly Limit`**, % còn lại, thời gian reset, `plan_type` và badge `LIMIT`. Có nút làm mới từng card và nút **`↻`** làm mới tất cả.
+  - **Thêm tài khoản an toàn (`+ Acc mới`):** Tự sao lưu phiên đang dùng rồi tạm gỡ `~/.codex/auth.json` mà **không** gọi Sign Out lên OpenAI, tránh lỗi `401 token_revoked` làm mất phiên acc cũ.
   - Chuyển đổi an toàn: tự lưu phiên hiện tại trước khi thoát ChatGPT, ghi `~/.codex/auth.json` (quyền `0600`) rồi mở lại app.
 - **Đồng bộ tài khoản 2 chiều (LAN & Cloudflare Tunnel)**
   - Đồng bộ tài khoản **Antigravity** và **ChatGPT** **2 chiều** giữa các máy Mac qua Wi-Fi/LAN hoặc ngoài mạng bằng **Cloudflare Tunnel (TryCloudflare miễn phí)**.
@@ -119,7 +120,7 @@ Nếu bạn dùng **Windows**:
 ### 1. Lưu & chuyển đổi tài khoản (`Antigravity` / `ChatGPT`)
 1. Mở **Antigravity.app** hoặc **ChatGPT.app** và đăng nhập tài khoản thứ nhất.
 2. Click icon **AI** trên macOS Menu Bar → chọn tab **`Antigravity`** hoặc **`ChatGPT`** → bấm **`+ Lấy phiên hiện tại`**.
-3. Đăng nhập tài khoản thứ 2 và lưu lại (Antigravity tự động lưu phiên mới; ChatGPT tự bảo toàn phiên cũ trước khi switch).
+3. **Lưu ý quan trọng khi thêm acc ChatGPT thứ 2:** **KHÔNG** bấm **Sign Out** bên trong ChatGPT (OpenAI sẽ thu hồi token acc cũ ngay với lỗi `401 token_revoked`). Thay vào đó hãy bấm **`+ Acc mới`** ở tab **ChatGPT** — app sẽ tự sao lưu phiên hiện tại, tạm gỡ `~/.codex/auth.json` cục bộ và mở lại ChatGPT ở màn hình đăng nhập mà không revoke token cũ. Sau khi đăng nhập acc mới, bấm **`+ Lấy phiên hiện tại`**.
 4. Bấm **`Chuyển sang`** trên thẻ tài khoản bất kỳ (hoặc click chuột phải icon **AI** để dùng **Quick Switch** cho Antigravity).
 
 ### 2. Cấu hình ưu tiên & Auto Switch (Antigravity)
@@ -170,6 +171,8 @@ description: >-
 | **Lỗi `The Internet connection appears to be offline.` khi dùng IP LAN** | Vào **Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Mạng cục bộ** và bật quyền cho **AntigravitySwitcher**. |
 | **Popup mở ra bị trắng / đen** | Click chuột phải icon **AI** trên Menu Bar → chọn **`Reload UI`**. |
 | **Máy kia báo 404 khi đồng bộ Skills / ChatGPT** | Một trong hai máy đang chạy bản cũ. Cập nhật qua **banner cập nhật** hoặc **Cài đặt (`⚙`) → `⬇ Cập nhật từ GitHub`**. |
+| **ChatGPT bị logout khi switch (`token_revoked`)** | Tài khoản đó đã bị bấm Sign Out thủ công trong ChatGPT khiến OpenAI thu hồi token. Hãy dùng nút **`+ Acc mới`** để thêm acc mà không revoke token cũ, sau đó đăng nhập & import lại acc bị revoke 1 lần. |
+| **ChatGPT báo không tìm thấy phiên / hỏng trong Keychain** | Bản cũ cắt mất `~/.codex/auth.json` > 4 KB. Cập nhật lên `v1.1.1+` (đã lưu dạng chunked Keychain) và bấm **`+ Lấy phiên hiện tại`** lại 1 lần cho acc đó. |
 | **Không tạo được link Cloudflare Tunnel** | Kiểm tra đã cài `cloudflared` (`brew install cloudflared`), hoặc để trống Token/Domain trong **Cài đặt** để dùng TryCloudflare miễn phí. |
 
 ---

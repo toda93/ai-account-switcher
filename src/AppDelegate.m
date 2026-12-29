@@ -440,6 +440,12 @@
             result = [ctrl listChatGPTAccounts];
         } else if ([action isEqualToString:@"importCurrentChatGPTSession"]) {
             result = [ctrl importCurrentChatGPTSession];
+        } else if ([action isEqualToString:@"prepareNewChatGPTLogin"]) {
+            result = [ctrl prepareNewChatGPTLogin];
+        } else if ([action isEqualToString:@"refreshChatGPTAccount"]) {
+            result = [ctrl refreshChatGPTAccount:body[@"accountId"] ?: @""];
+        } else if ([action isEqualToString:@"refreshAllChatGPTAccounts"]) {
+            result = [ctrl refreshAllChatGPTAccounts];
         } else if ([action isEqualToString:@"switchChatGPTAccount"]) {
             result = [ctrl switchToChatGPTAccount:body[@"accountId"] ?: @""];
         } else if ([action isEqualToString:@"deleteChatGPTAccount"]) {

@@ -30,9 +30,10 @@ A native **macOS Menu Bar** app (Objective-C / Cocoa / `WKWebView`) for managing
   - Safe switching: waits for `language_server` to exit cleanly, writes both `unified` and `legacy` stores, ensures the `~/.gemini/antigravity-unified-session` marker exists, and suppresses onboarding prompts.
   - **Live Quota Reader:** Queries the running `language_server` local RPC (`GetUserStatus` + `RetrieveUserQuotaSummary`) to display accurate **Weekly** and **5h** remaining percentages & reset countdowns for both **Gemini** and **Claude/GPT** pools, falling back to CloudCode API when inactive.
   - **Smart / Auto Switch:** Configurable **Tier priority** (`ultra` → `pro_paid` → `pro_trial` → `free`), **Model priority** (`neon` → `hydrogen`), **Low / Medium / High** mode, per-account priority (`1`–`5`), and an external **`⚡ Auto: ON/OFF`** toggle.
-- **ChatGPT (Codex Desktop) Account Switching**
-  - Targets **`/Applications/ChatGPT.app`** (bundle `com.openai.codex`), backing up `~/.codex/auth.json` securely into **macOS Keychain**.
-  - Displays `email`, `plan_type` (`FREE` / `PLUS` / `TEAM`...), label, and source machine badge.
+- **ChatGPT (Codex Desktop) Account Switching & Live Quota**
+  - Targets **`/Applications/ChatGPT.app`** (bundle `com.openai.codex`), storing `~/.codex/auth.json` securely in **macOS Keychain** using chunked storage (handles large tokens > 4 KB without truncation).
+  - **Live Quota Reader:** Queries `https://chatgpt.com/backend-api/wham/usage` to display **5h Limit** and **Weekly Limit** remaining percentages, reset countdowns, `plan_type`, and `LIMIT` warnings. Includes per-card refresh and toolbar refresh-all (`↻`).
+  - **Safe Multi-Account Login (`+ Acc mới`):** Backs up the active session and clears `~/.codex/auth.json` without calling OpenAI's Sign Out endpoint, preventing `token_revoked` errors on existing saved accounts.
   - Safe switching: auto-saves the outgoing live session before quitting ChatGPT, writing `~/.codex/auth.json` (`0600`), and relaunching.
 - **2-Way Account Sync (LAN & Cloudflare Tunnel)**
   - Syncs **Antigravity** and **ChatGPT** accounts **2-way** across Macs over Wi-Fi/LAN or remotely via **Cloudflare Tunnel (free TryCloudflare)**.
@@ -119,7 +120,7 @@ For **Windows** users:
 ### 1. Save & Switch Accounts (`Antigravity` / `ChatGPT`)
 1. Open the target app (`Antigravity.app` or `ChatGPT.app`) and sign in to your first account.
 2. Click the **AI** icon in the macOS Menu Bar, select the **`Antigravity`** or **`ChatGPT`** tab, and click **`+ Import Active Session`**.
-3. Sign in to another account and import it (Antigravity auto-imports newly signed-in sessions; ChatGPT preserves the outgoing live session before switching).
+3. **Important for adding a 2nd ChatGPT account:** Do **NOT** click **Sign Out** inside ChatGPT (OpenAI immediately revokes the signed-out token with `401 token_revoked`). Instead, click **`+ Acc mới`** on the **ChatGPT** tab — this backs up your current session, clears `~/.codex/auth.json` locally, and reopens ChatGPT to the login screen without revoking the previous account. Then sign in and click **`+ Import Active Session`**.
 4. Click **`Switch`** on any account card (or right-click the **AI** Menu Bar icon for Antigravity Quick Switch).
 
 ### 2. Priority & Auto-Switch (Antigravity)
@@ -170,6 +171,8 @@ description: >-
 | **`The Internet connection appears to be offline.` on LAN IP** | Open **System Settings → Privacy & Security → Local Network** and enable **AntigravitySwitcher**. |
 | **Blank / black popover** | Right-click the **AI** Menu Bar icon → click **`Reload UI`**. |
 | **Peer returns 404 on Skill / ChatGPT Sync** | One of the Macs is running an older build. Update via the **Update banner** or **Settings (`⚙`) → `⬇ Update from GitHub`**. |
+| **ChatGPT logs out after switching (`token_revoked`)** | The account was signed out manually inside ChatGPT, which revoked its OAuth token on OpenAI's side. Use **`+ Acc mới`** to add accounts without revoking existing ones, then re-import the revoked account once. |
+| **ChatGPT says session not found / corrupted in Keychain** | Older versions truncated `~/.codex/auth.json` > 4 KB. Update to `v1.1.1+` (chunked Keychain storage) and re-import the affected account once. |
 | **Cloudflare Tunnel URL not generated** | Ensure `cloudflared` is installed (`brew install cloudflared`), or leave Token/Domain empty in **Settings** to use free TryCloudflare. |
 
 ---

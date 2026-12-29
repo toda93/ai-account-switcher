@@ -143,14 +143,10 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
 #pragma mark - macOS Keychain (via /usr/bin/security -A so rebuilds never prompt)
 
-- (BOOL)vaultSaveKey:(NSString *)key value:(NSString *)value {
-    if (!key.length || !value.length) return NO;
-    [self vaultDeleteKey:key];
+static const NSUInteger kVaultChunkSize = 3000;
 
-    NSString *b64 = [[value dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-    NSString *payload = [NSString stringWithFormat:@"b64:%@", b64];
-    NSString *script = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w %@ -A\n", kVaultService, key, payload];
-
+- (BOOL)runSecurityInteractiveScript:(NSString *)script {
+    if (!script.length) return NO;
     NSTask *add = [[NSTask alloc] init];
     add.launchPath = @"/usr/bin/security";
     add.arguments = @[@"-i"];
@@ -168,7 +164,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     return NO;
 }
 
-- (NSString *)vaultLoadKey:(NSString *)key {
+- (NSString *)vaultRawLoadKey:(NSString *)key {
     if (!key.length) return nil;
     NSTask *task = [[NSTask alloc] init];
     task.launchPath = @"/usr/bin/security";
@@ -182,17 +178,13 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         if (task.terminationStatus == 0) {
             NSData *data = [[outPipe fileHandleForReading] readDataToEndOfFile];
             NSString *raw = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if ([raw hasPrefix:@"b64:"]) {
-                NSData *dec = [[NSData alloc] initWithBase64EncodedString:[raw substringFromIndex:4] options:0];
-                return dec ? [[NSString alloc] initWithData:dec encoding:NSUTF8StringEncoding] : nil;
-            }
             return raw.length > 0 ? raw : nil;
         }
     } @catch (NSException *e) {}
     return nil;
 }
 
-- (void)vaultDeleteKey:(NSString *)key {
+- (void)vaultRawDeleteKey:(NSString *)key {
     if (!key.length) return;
     NSTask *del = [[NSTask alloc] init];
     del.launchPath = @"/usr/bin/security";
@@ -200,6 +192,86 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     del.standardOutput = [NSPipe pipe];
     del.standardError = [NSPipe pipe];
     @try { [del launch]; [del waitUntilExit]; } @catch (NSException *e) {}
+}
+
+- (BOOL)vaultSaveKey:(NSString *)key value:(NSString *)value {
+    if (!key.length || !value.length) return NO;
+    [self vaultDeleteKey:key];
+
+    NSString *b64 = [[value dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    if (!b64.length) return NO;
+
+    // /usr/bin/security -i truncates interactive stdin lines around 4096 bytes.
+    // Payloads <= 3000 base64 chars fit in one line (backwards compatible);
+    // larger payloads (like ChatGPT ~/.codex/auth.json) are chunked safely.
+    if (b64.length <= kVaultChunkSize) {
+        NSString *payload = [NSString stringWithFormat:@"b64:%@", b64];
+        NSString *script = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w %@ -A\n", kVaultService, key, payload];
+        return [self runSecurityInteractiveScript:script];
+    }
+
+    NSUInteger chunkCount = (b64.length + kVaultChunkSize - 1) / kVaultChunkSize;
+    for (NSUInteger i = 0; i < chunkCount; i++) {
+        NSUInteger loc = i * kVaultChunkSize;
+        NSUInteger len = MIN(kVaultChunkSize, b64.length - loc);
+        NSString *part = [b64 substringWithRange:NSMakeRange(loc, len)];
+        NSString *chunkKey = [NSString stringWithFormat:@"%@.__c%lu", key, (unsigned long)i];
+        [self vaultRawDeleteKey:chunkKey];
+        NSString *script = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w b64part:%@ -A\n", kVaultService, chunkKey, part];
+        if (![self runSecurityInteractiveScript:script]) {
+            [self vaultDeleteKey:key];
+            return NO;
+        }
+    }
+    NSString *manifest = [NSString stringWithFormat:@"b64chunk:%lu", (unsigned long)chunkCount];
+    NSString *manifestScript = [NSString stringWithFormat:@"add-generic-password -s %@ -a %@ -w %@ -A\n", kVaultService, key, manifest];
+    if (![self runSecurityInteractiveScript:manifestScript]) {
+        for (NSUInteger i = 0; i < chunkCount; i++) {
+            [self vaultRawDeleteKey:[NSString stringWithFormat:@"%@.__c%lu", key, (unsigned long)i]];
+        }
+        return NO;
+    }
+    return YES;
+}
+
+- (NSString *)vaultLoadKey:(NSString *)key {
+    NSString *raw = [self vaultRawLoadKey:key];
+    if (!raw.length) return nil;
+    if ([raw hasPrefix:@"b64chunk:"]) {
+        NSInteger chunkCount = [[raw substringFromIndex:9] integerValue];
+        if (chunkCount <= 0 || chunkCount > 64) return nil;
+        NSMutableString *b64 = [NSMutableString string];
+        for (NSInteger i = 0; i < chunkCount; i++) {
+            NSString *chunkKey = [NSString stringWithFormat:@"%@.__c%ld", key, (long)i];
+            NSString *part = [self vaultRawLoadKey:chunkKey];
+            if (!part.length) return nil;
+            if ([part hasPrefix:@"b64part:"]) {
+                part = [part substringFromIndex:8];
+            }
+            [b64 appendString:part];
+        }
+        NSData *dec = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        return dec ? [[NSString alloc] initWithData:dec encoding:NSUTF8StringEncoding] : nil;
+    }
+    if ([raw hasPrefix:@"b64:"]) {
+        NSData *dec = [[NSData alloc] initWithBase64EncodedString:[raw substringFromIndex:4] options:0];
+        return dec ? [[NSString alloc] initWithData:dec encoding:NSUTF8StringEncoding] : nil;
+    }
+    return raw;
+}
+
+- (void)vaultDeleteKey:(NSString *)key {
+    if (!key.length) return;
+    NSString *raw = [self vaultRawLoadKey:key];
+    if ([raw hasPrefix:@"b64chunk:"]) {
+        NSInteger chunkCount = [[raw substringFromIndex:9] integerValue];
+        if (chunkCount > 0 && chunkCount <= 64) {
+            for (NSInteger i = 0; i < chunkCount; i++) {
+                [self vaultRawDeleteKey:[NSString stringWithFormat:@"%@.__c%ld", key, (long)i]];
+            }
+        }
+    }
+    [self vaultRawDeleteKey:key];
 }
 
 #pragma mark - Helpers (SHA256, ISO8601, JWT)
@@ -2115,7 +2187,8 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                     store[@"deleted_accounts"] = delMap;
                 }
                 [accounts removeObjectAtIndex:i];
-                if ([store[@"current_account_id"] isEqualToString:accountId]) {
+                id curId = store[@"current_account_id"];
+                if ([curId isKindOfClass:[NSString class]] && [curId isEqualToString:accountId]) {
                     store[@"current_account_id"] = [NSNull null];
                 }
                 [self vaultDeleteKey:accountId];
@@ -4058,6 +4131,123 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     };
 }
 
+- (NSString *)chatGPTWindowLabelForKey:(NSString *)fallbackKey seconds:(double)limitSec {
+    if (limitSec >= 518400 && limitSec <= 691200) return @"Weekly Limit";
+    if (limitSec >= 14400 && limitSec <= 21600) return @"5h Limit";
+    if (limitSec > 0 && limitSec < 86400) {
+        return [NSString stringWithFormat:@"%ldh Limit", (long)llround(limitSec / 3600.0)];
+    }
+    if (limitSec >= 86400) {
+        return [NSString stringWithFormat:@"%ldd Limit", (long)llround(limitSec / 86400.0)];
+    }
+    return fallbackKey;
+}
+
+- (NSDictionary *)chatGPTQuotaItemFromWindow:(NSDictionary *)win fallbackLabel:(NSString *)fallbackLabel {
+    if (![win isKindOfClass:[NSDictionary class]]) return nil;
+    id usedObj = win[@"used_percent"];
+    if (![usedObj isKindOfClass:[NSNumber class]]) return nil;
+    double usedPct = [usedObj doubleValue];
+    NSInteger remainingPct = (NSInteger)llround(MAX(0.0, MIN(100.0, 100.0 - usedPct)));
+
+    double limitSec = [win[@"limit_window_seconds"] isKindOfClass:[NSNumber class]] ? [win[@"limit_window_seconds"] doubleValue] : 0;
+    NSString *label = [self chatGPTWindowLabelForKey:fallbackLabel seconds:limitSec];
+
+    NSString *resetAtIso = @"";
+    NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+    if ([win[@"reset_at"] isKindOfClass:[NSNumber class]]) {
+        double ts = [win[@"reset_at"] doubleValue];
+        if (ts > 0) resetAtIso = [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]];
+    } else if ([win[@"reset_after_seconds"] isKindOfClass:[NSNumber class]]) {
+        double afterSec = [win[@"reset_after_seconds"] doubleValue];
+        if (afterSec > 0) resetAtIso = [fmt stringFromDate:[NSDate dateWithTimeIntervalSinceNow:afterSec]];
+    }
+
+    return @{
+        @"model_name": label,
+        @"percent_remaining": @(remainingPct),
+        @"reset_at": resetAtIso
+    };
+}
+
+- (NSDictionary *)fetchChatGPTUsageForAuthJson:(NSString *)rawJson {
+    if (!rawJson.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên ChatGPT." en:@"ChatGPT session not found."]};
+    }
+    NSData *data = [rawJson dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSDictionary *tokens = [obj isKindOfClass:[NSDictionary class]] ? obj[@"tokens"] : nil;
+    NSString *accessToken = [tokens isKindOfClass:[NSDictionary class]] && [tokens[@"access_token"] isKindOfClass:[NSString class]] ? tokens[@"access_token"] : @"";
+    NSString *accountId = [tokens isKindOfClass:[NSDictionary class]] && [tokens[@"account_id"] isKindOfClass:[NSString class]] ? tokens[@"account_id"] : @"";
+    if (!accessToken.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Thiếu access_token trong phiên ChatGPT." en:@"Missing access_token in ChatGPT session."]};
+    }
+
+    NSURL *url = [NSURL URLWithString:@"https://chatgpt.com/backend-api/wham/usage"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12.0];
+    req.HTTPMethod = @"GET";
+    [req setValue:[NSString stringWithFormat:@"Bearer %@", accessToken] forHTTPHeaderField:@"Authorization"];
+    if (accountId.length) {
+        [req setValue:accountId forHTTPHeaderField:@"ChatGPT-Account-Id"];
+    }
+    [req setValue:@"codex-cli" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+
+    __block NSData *respData = nil;
+    __block NSHTTPURLResponse *httpResp = nil;
+    __block NSError *netErr = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        respData = d;
+        if ([r isKindOfClass:[NSHTTPURLResponse class]]) httpResp = (NSHTTPURLResponse *)r;
+        netErr = e;
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)));
+
+    if (netErr) {
+        return @{@"success": @NO, @"error": netErr.localizedDescription ?: [self locVi:@"Lỗi kết nối khi lấy quota ChatGPT." en:@"Network error while fetching ChatGPT quota."]};
+    }
+    if (!httpResp || httpResp.statusCode < 200 || httpResp.statusCode >= 300) {
+        NSInteger code = httpResp ? httpResp.statusCode : 0;
+        if (code == 401 || code == 403) {
+            return @{@"success": @NO, @"error": [self locVi:@"Phiên ChatGPT đã hết hạn (401/403). Hãy đăng nhập lại và bấm '+ Lấy phiên hiện tại'." en:@"ChatGPT session expired (401/403). Please sign in again and click '+ Import current'."]};
+        }
+        return @{@"success": @NO, @"error": [self locVi:[NSString stringWithFormat:@"API quota ChatGPT trả lỗi HTTP %ld.", (long)code] en:[NSString stringWithFormat:@"ChatGPT quota API returned HTTP %ld.", (long)code]]};
+    }
+
+    NSDictionary *usage = respData ? [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil] : nil;
+    if (![usage isKindOfClass:[NSDictionary class]]) {
+        return @{@"success": @NO, @"error": [self locVi:@"Dữ liệu quota ChatGPT không hợp lệ." en:@"Invalid ChatGPT quota response."]};
+    }
+
+    NSMutableArray *quotaItems = [NSMutableArray array];
+    NSDictionary *rateLimit = [usage[@"rate_limit"] isKindOfClass:[NSDictionary class]] ? usage[@"rate_limit"] : nil;
+    if (rateLimit) {
+        NSDictionary *primary = [self chatGPTQuotaItemFromWindow:rateLimit[@"primary_window"] fallbackLabel:@"5h Limit"];
+        if (primary) [quotaItems addObject:primary];
+        NSDictionary *secondary = [self chatGPTQuotaItemFromWindow:rateLimit[@"secondary_window"] fallbackLabel:@"Weekly Limit"];
+        if (secondary) [quotaItems addObject:secondary];
+    }
+    NSDictionary *crLimit = [usage[@"code_review_rate_limit"] isKindOfClass:[NSDictionary class]] ? usage[@"code_review_rate_limit"] : nil;
+    if (crLimit) {
+        NSDictionary *crPrimary = [self chatGPTQuotaItemFromWindow:crLimit[@"primary_window"] fallbackLabel:@"Code Review"];
+        if (crPrimary) [quotaItems addObject:crPrimary];
+    }
+
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    result[@"success"] = @YES;
+    result[@"quota"] = quotaItems;
+    if ([usage[@"plan_type"] isKindOfClass:[NSString class]]) {
+        result[@"plan_type"] = usage[@"plan_type"];
+    }
+    if (rateLimit && [rateLimit[@"limit_reached"] isKindOfClass:[NSNumber class]]) {
+        result[@"limit_reached"] = rateLimit[@"limit_reached"];
+    }
+    return result;
+}
+
 - (NSDictionary *)listChatGPTAccounts {
     @synchronized (self.storeLock) {
         NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
@@ -4069,6 +4259,11 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             for (NSDictionary *acc in store[@"accounts"]) {
                 if ([acc[@"token_fingerprint"] isEqualToString:liveFp] || [[acc[@"email"] lowercaseString] isEqualToString:liveEmail]) {
                     store[@"current_account_id"] = acc[@"id"];
+                    // Self-heal legacy truncated Keychain items using chunked vault storage
+                    NSString *key = [self chatGPTVaultKeyForAccountId:acc[@"id"]];
+                    if (rawLive.length && ![self vaultLoadKey:key].length) {
+                        [self vaultSaveKey:key value:rawLive];
+                    }
                     [self saveChatGPTAccountsStoreLocked:store];
                     break;
                 }
@@ -4131,11 +4326,126 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             [del removeObjectForKey:[email lowercaseString]];
             store[@"deleted_accounts"] = del;
         }
-        [self vaultSaveKey:[self chatGPTVaultKeyForAccountId:target[@"id"]] value:rawJson];
+        if (![self vaultSaveKey:[self chatGPTVaultKeyForAccountId:target[@"id"]] value:rawJson]) {
+            return @{@"success": @NO, @"error": [self locVi:@"Không thể lưu phiên ChatGPT vào macOS Keychain." en:@"Failed to save ChatGPT session to macOS Keychain."]};
+        }
         store[@"current_account_id"] = target[@"id"];
         [self saveChatGPTAccountsStoreLocked:store];
         return @{@"success": @YES, @"account": target};
     }
+}
+
+- (NSDictionary *)prepareNewChatGPTLogin {
+    // Save current live session safely BEFORE removing ~/.codex/auth.json,
+    // so adding a second account never calls OpenAI's Sign Out / token_revoked endpoint.
+    NSString *authPath = [self chatGPTAuthFilePath];
+    NSString *liveRaw = [NSString stringWithContentsOfFile:authPath encoding:NSUTF8StringEncoding error:nil];
+    if (liveRaw.length > 0 && [self parseChatGPTAuthJson:liveRaw]) {
+        [self importCurrentChatGPTSession];
+    }
+
+    BOOL wasRunning = [self isChatGPTRunning];
+    if (wasRunning && ![self quitChatGPTIfRunning]) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không thể thoát ChatGPT. Hãy đóng thủ công rồi thử lại." en:@"Could not quit ChatGPT. Please close it manually and retry."]};
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:authPath]) {
+        NSError *rmErr = nil;
+        if (![fm removeItemAtPath:authPath error:&rmErr]) {
+            return @{@"success": @NO, @"error": rmErr.localizedDescription ?: [self locVi:@"Không thể tạm xóa ~/.codex/auth.json." en:@"Failed to remove ~/.codex/auth.json."]};
+        }
+    }
+
+    NSDictionary *launchRes = [self relaunchChatGPT];
+    if (![launchRes[@"success"] boolValue]) {
+        return launchRes;
+    }
+    return @{@"success": @YES};
+}
+
+- (NSDictionary *)refreshChatGPTAccount:(NSString *)accountId {
+    if (!accountId.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Thiếu ID tài khoản ChatGPT." en:@"Missing ChatGPT account ID."]};
+    }
+    NSString *key = [self chatGPTVaultKeyForAccountId:accountId];
+    NSString *rawJson = [self vaultLoadKey:key];
+
+    // If this account is currently active in ~/.codex/auth.json, prefer the live file (and self-heal vault)
+    NSString *liveRaw = [NSString stringWithContentsOfFile:[self chatGPTAuthFilePath] encoding:NSUTF8StringEncoding error:nil];
+    NSDictionary *liveInfo = [self parseChatGPTAuthJson:liveRaw];
+    NSString *accEmail = nil;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if ([acc[@"id"] isEqualToString:accountId]) {
+                accEmail = [acc[@"email"] lowercaseString];
+                break;
+            }
+        }
+    }
+    if (liveInfo && accEmail.length && [[liveInfo[@"email"] lowercaseString] isEqualToString:accEmail]) {
+        rawJson = liveRaw;
+        [self vaultSaveKey:key value:liveRaw];
+    }
+
+    if (!rawJson.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Phiên ChatGPT trong Keychain bị thiếu hoặc hỏng (do bản cũ). Hãy đăng nhập tài khoản này trong ChatGPT và bấm '+ Lấy phiên hiện tại'." en:@"ChatGPT session in Keychain is missing or corrupted (from an older version). Please sign in to this account in ChatGPT and click '+ Import current'."]};
+    }
+
+    NSDictionary *usageRes = [self fetchChatGPTUsageForAuthJson:rawJson];
+    if (![usageRes[@"success"] boolValue]) {
+        return usageRes;
+    }
+
+    NSDictionary *updatedAcc = nil;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                mut[@"quota"] = usageRes[@"quota"] ?: @[];
+                mut[@"quota_updated_at"] = [self iso8601Now];
+                if ([usageRes[@"plan_type"] isKindOfClass:[NSString class]] && [usageRes[@"plan_type"] length] > 0) {
+                    mut[@"plan_type"] = usageRes[@"plan_type"];
+                }
+                if ([usageRes[@"limit_reached"] isKindOfClass:[NSNumber class]]) {
+                    mut[@"limit_reached"] = usageRes[@"limit_reached"];
+                }
+                accounts[i] = mut;
+                updatedAcc = mut;
+                break;
+            }
+        }
+        [self saveChatGPTAccountsStoreLocked:store];
+    }
+    return @{@"success": @YES, @"account": updatedAcc ?: @{}, @"quota": usageRes[@"quota"] ?: @[]};
+}
+
+- (NSDictionary *)refreshAllChatGPTAccounts {
+    NSArray *ids = nil;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *tmp = [NSMutableArray array];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if ([acc[@"id"] isKindOfClass:[NSString class]]) [tmp addObject:acc[@"id"]];
+        }
+        ids = tmp;
+    }
+    NSInteger okCount = 0;
+    NSMutableArray *errors = [NSMutableArray array];
+    for (NSString *aid in ids) {
+        NSDictionary *res = [self refreshChatGPTAccount:aid];
+        if ([res[@"success"] boolValue]) okCount++;
+        else if (res[@"error"]) [errors addObject:res[@"error"]];
+    }
+    return @{
+        @"success": @YES,
+        @"refreshed_count": @(okCount),
+        @"total_count": @(ids.count),
+        @"errors": errors
+    };
 }
 
 - (NSDictionary *)switchToChatGPTAccount:(NSString *)accountId {
@@ -4164,7 +4474,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 
     NSString *targetRaw = [self vaultLoadKey:[self chatGPTVaultKeyForAccountId:accountId]];
     if (!targetRaw.length) {
-        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên ChatGPT trong Keychain." en:@"ChatGPT session not found in Keychain."]};
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên ChatGPT trong Keychain (hoặc dữ liệu cũ bị cắt). Hãy đăng nhập lại tài khoản này trong ChatGPT rồi bấm '+ Lấy phiên hiện tại'." en:@"ChatGPT session not found in Keychain (or legacy data was truncated). Please sign in to this account in ChatGPT and click '+ Import current'."]};
     }
 
     BOOL wasRunning = [self isChatGPTRunning];
@@ -4221,7 +4531,8 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                     store[@"deleted_accounts"] = delMap;
                 }
                 [accounts removeObjectAtIndex:i];
-                if ([store[@"current_account_id"] isEqualToString:accountId]) {
+                id curId = store[@"current_account_id"];
+                if ([curId isKindOfClass:[NSString class]] && [curId isEqualToString:accountId]) {
                     store[@"current_account_id"] = [NSNull null];
                 }
                 [self vaultDeleteKey:[self chatGPTVaultKeyForAccountId:accountId]];
