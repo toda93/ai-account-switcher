@@ -13,6 +13,7 @@
 #import <arpa/inet.h>
 #import <ifaddrs.h>
 #import <unistd.h>
+#import <signal.h>
 
 static NSString * const kVaultService = @"com.antigravity.switcher";
 static NSString * const kAntigravityKeychainService = @"gemini";
@@ -1194,6 +1195,127 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     };
 }
 
+#pragma mark - Local language_server Quota Reader (Antigravity 2.43+)
+
+- (NSDictionary *)findActiveLanguageServerDaemon {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *daemonDir = [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/antigravity/daemon"];
+    NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:daemonDir error:nil];
+    if (!files.count) return nil;
+
+    NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
+    for (NSString *fname in files) {
+        if (![fname hasPrefix:@"hub_"] || ![fname hasSuffix:@".json"]) continue;
+        NSString *fullPath = [daemonDir stringByAppendingPathComponent:fname];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+        NSDate *mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
+        [candidates addObject:@{@"path": fullPath, @"mtime": mtime}];
+    }
+    [candidates sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"mtime"] compare:a[@"mtime"]];
+    }];
+
+    for (NSDictionary *cand in candidates) {
+        NSData *data = [NSData dataWithContentsOfFile:cand[@"path"]];
+        if (!data) continue;
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        pid_t pid = (pid_t)[obj[@"pid"] intValue];
+        NSInteger httpPort = [obj[@"httpPort"] integerValue];
+        NSString *csrf = [obj[@"csrfToken"] isKindOfClass:[NSString class]] ? obj[@"csrfToken"] : @"";
+        if (pid <= 0 || httpPort <= 0 || !csrf.length) continue;
+        if (kill(pid, 0) == 0) {
+            return obj;
+        }
+    }
+    return nil;
+}
+
+- (NSDictionary *)postLocalLanguageServer:(NSDictionary *)daemon method:(NSString *)method body:(NSDictionary *)body {
+    NSInteger httpPort = [daemon[@"httpPort"] integerValue];
+    NSString *csrf = daemon[@"csrfToken"];
+    if (httpPort <= 0 || ![csrf length]) return nil;
+
+    NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%ld/exa.language_server_pb.LanguageServerService/%@", (long)httpPort, method];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"1" forHTTPHeaderField:@"Connect-Protocol-Version"];
+    [req setValue:csrf forHTTPHeaderField:@"x-codeium-csrf-token"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
+    req.timeoutInterval = 8.0;
+
+    NSString *err = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&err];
+    if (!resp || [resp[@"status"] integerValue] != 200) return nil;
+    return [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+}
+
+- (NSDictionary *)fetchQuotaSnapshotFromLocalLanguageServerForEmail:(NSString *)targetEmail {
+    NSDictionary *daemon = [self findActiveLanguageServerDaemon];
+    if (!daemon) return nil;
+
+    NSDictionary *statusResp = [self postLocalLanguageServer:daemon method:@"GetUserStatus" body:@{}];
+    NSDictionary *userStatus = [statusResp[@"userStatus"] isKindOfClass:[NSDictionary class]] ? statusResp[@"userStatus"] : nil;
+    NSString *liveEmail = [userStatus[@"email"] isKindOfClass:[NSString class]] ? userStatus[@"email"] : @"";
+    if (targetEmail.length > 0 && liveEmail.length > 0 && ![[liveEmail lowercaseString] isEqualToString:[targetEmail lowercaseString]]) {
+        return nil; // Don't attach active account's quota to a different account
+    }
+
+    NSString *tier = nil;
+    if ([userStatus[@"userTier"][@"id"] isKindOfClass:[NSString class]] && [userStatus[@"userTier"][@"id"] length] > 0) {
+        tier = userStatus[@"userTier"][@"id"];
+    } else if ([userStatus[@"planStatus"][@"planInfo"][@"planName"] isKindOfClass:[NSString class]]) {
+        tier = userStatus[@"planStatus"][@"planInfo"][@"planName"];
+    }
+
+    NSDictionary *summaryResp = [self postLocalLanguageServer:daemon method:@"RetrieveUserQuotaSummary" body:@{}];
+    NSDictionary *inner = [summaryResp[@"response"] isKindOfClass:[NSDictionary class]] ? summaryResp[@"response"] : summaryResp;
+    NSArray *groups = [inner[@"groups"] isKindOfClass:[NSArray class]] ? inner[@"groups"] : @[];
+    if (groups.count == 0) return nil;
+
+    NSMutableArray *quotaRows = [NSMutableArray array];
+    NSInteger rank = 0;
+    for (NSDictionary *grp in groups) {
+        if (![grp isKindOfClass:[NSDictionary class]]) continue;
+        NSString *gName = [grp[@"displayName"] isKindOfClass:[NSString class]] ? grp[@"displayName"] : @"Quota";
+        NSArray *buckets = [grp[@"buckets"] isKindOfClass:[NSArray class]] ? grp[@"buckets"] : @[];
+        for (NSDictionary *b in buckets) {
+            if (![b isKindOfClass:[NSDictionary class]]) continue;
+            if ([b[@"disabled"] boolValue]) continue; // Skip disabled 5h bucket when weekly is exhausted
+            NSNumber *rf = b[@"remainingFraction"];
+            NSString *resetAt = [b[@"resetTime"] isKindOfClass:[NSString class]] ? b[@"resetTime"] : @"";
+            if (![rf isKindOfClass:[NSNumber class]] && !resetAt.length) continue;
+            NSInteger pct = [rf isKindOfClass:[NSNumber class]] ? (NSInteger)llround([rf doubleValue] * 100.0) : 0;
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+
+            NSString *window = [b[@"window"] isKindOfClass:[NSString class]] ? b[@"window"] : @"";
+            NSString *bucketId = [b[@"bucketId"] isKindOfClass:[NSString class]] ? b[@"bucketId"] : gName;
+            NSString *winLabel = [window isEqualToString:@"weekly"] ? @"Weekly" : ([window isEqualToString:@"5h"] ? @"5h" : window);
+            NSString *displayName = winLabel.length > 0 ? [NSString stringWithFormat:@"%@ · %@", gName, winLabel] : gName;
+
+            [quotaRows addObject:@{
+                @"model_id": bucketId,
+                @"model_name": displayName,
+                @"window": window,
+                @"percent_remaining": @(pct),
+                @"reset_at": resetAt,
+                @"sort_rank": @(rank++)
+            }];
+        }
+    }
+
+    if (quotaRows.count == 0) return nil;
+    return @{
+        @"success": @YES,
+        @"email": liveEmail,
+        @"tier": tier ?: [NSNull null],
+        @"quota": quotaRows,
+        @"source": @"language_server"
+    };
+}
+
 #pragma mark - Tier & Model Priority Engine
 
 - (NSString *)classifyAccountTierKey:(NSDictionary *)acc {
@@ -1641,7 +1763,10 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         email = [NSString stringWithFormat:@"account-%@", [[self tokenFingerprint:refreshToken] substringToIndex:8]];
     }
 
-    NSDictionary *snap = accessToken.length ? [self fetchQuotaSnapshot:accessToken] : nil;
+    NSDictionary *snap = [self fetchQuotaSnapshotFromLocalLanguageServerForEmail:email];
+    if (![snap[@"success"] boolValue]) {
+        snap = accessToken.length ? [self fetchQuotaSnapshot:accessToken] : nil;
+    }
 
     @synchronized (self.storeLock) {
         NSMutableDictionary *store = [self loadAccountsStoreLocked];
@@ -1704,39 +1829,54 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 }
 
 - (NSDictionary *)refreshAccount:(NSString *)accountId {
-    NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
-    NSString *refreshToken = savedSession[@"refresh_token"];
-    if (!refreshToken.length) {
-        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy Refresh token trong Keychain." en:@"Refresh token not found in Keychain."]};
-    }
-
-    NSString *err = nil;
-    BOOL needsRelogin = NO;
-    NSDictionary *fresh = [self refreshAccessToken:refreshToken error:&err needsRelogin:&needsRelogin];
-
-    NSString *accessToken = fresh ? fresh[@"access_token"] : nil;
-    if (!fresh && [savedSession[@"access_token"] length] > 0) {
-        NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
-        NSDate *expDate = [fmt dateFromString:savedSession[@"expiry"] ?: @""];
-        if (expDate && [expDate compare:[NSDate dateWithTimeIntervalSinceNow:60]] == NSOrderedDescending) {
-            accessToken = savedSession[@"access_token"];
-        }
-    }
-
-    if (!accessToken.length) {
-        @synchronized (self.storeLock) {
-            NSMutableDictionary *store = [self loadAccountsStoreLocked];
-            NSMutableArray *accounts = store[@"accounts"];
-            for (NSUInteger i = 0; i < accounts.count; i++) {
-                if ([accounts[i][@"id"] isEqualToString:accountId]) {
-                    return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."], @"account": accounts[i]};
-                }
+    NSString *accountEmail = nil;
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            if ([acc[@"id"] isEqualToString:accountId]) {
+                accountEmail = [acc[@"email"] isKindOfClass:[NSString class]] ? acc[@"email"] : nil;
+                break;
             }
         }
-        return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."]};
     }
 
-    NSDictionary *snap = [self fetchQuotaSnapshot:accessToken];
+    // 1. Prefer live local language_server RPC for the currently signed-in account (works even if Keychain access_token is stale)
+    NSDictionary *snap = [self fetchQuotaSnapshotFromLocalLanguageServerForEmail:accountEmail];
+    if (![snap[@"success"] boolValue]) {
+        NSDictionary *savedSession = [self vaultLoadSessionForAccountId:accountId];
+        NSString *refreshToken = savedSession[@"refresh_token"];
+        if (!refreshToken.length) {
+            return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy Refresh token trong Keychain." en:@"Refresh token not found in Keychain."]};
+        }
+
+        NSString *err = nil;
+        BOOL needsRelogin = NO;
+        NSDictionary *fresh = [self refreshAccessToken:refreshToken error:&err needsRelogin:&needsRelogin];
+
+        NSString *accessToken = fresh ? fresh[@"access_token"] : nil;
+        if (!fresh && [savedSession[@"access_token"] length] > 0) {
+            NSISO8601DateFormatter *fmt = [[NSISO8601DateFormatter alloc] init];
+            NSDate *expDate = [fmt dateFromString:savedSession[@"expiry"] ?: @""];
+            if (expDate && [expDate compare:[NSDate dateWithTimeIntervalSinceNow:60]] == NSOrderedDescending) {
+                accessToken = savedSession[@"access_token"];
+            }
+        }
+
+        if (!accessToken.length) {
+            @synchronized (self.storeLock) {
+                NSMutableDictionary *store = [self loadAccountsStoreLocked];
+                NSMutableArray *accounts = store[@"accounts"];
+                for (NSUInteger i = 0; i < accounts.count; i++) {
+                    if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                        return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."], @"account": accounts[i]};
+                    }
+                }
+            }
+            return @{@"success": @NO, @"error": err ?: [self locVi:@"Không làm mới được quota." en:@"Failed to refresh quota."]};
+        }
+
+        snap = [self fetchQuotaSnapshot:accessToken];
+    }
 
     @synchronized (self.storeLock) {
         NSMutableDictionary *store = [self loadAccountsStoreLocked];
