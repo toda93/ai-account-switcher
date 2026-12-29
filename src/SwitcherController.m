@@ -2200,7 +2200,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
     NSMutableDictionary *settings = [self loadSettingsDict];
     settings[@"cf_tunnel_token"] = [self vaultLoadKey:@"cf_tunnel_token"] ?: @"";
     settings[@"cf_tunnel_domain"] = settings[@"cf_tunnel_domain"] ?: @"";
-    settings[@"github_update_repo"] = [settings[@"github_update_repo"] length] ? settings[@"github_update_repo"] : @"toda93/antigravity-switcher";
+    settings[@"github_update_repo"] = [settings[@"github_update_repo"] length] ? settings[@"github_update_repo"] : @"toda93/ai-account-switcher";
     NSInteger ghMins = MAX(10, [settings[@"github_check_interval_minutes"] integerValue] ?: 10);
     settings[@"github_check_interval_minutes"] = @(ghMins);
     settings[@"app_version"] = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
@@ -2705,7 +2705,10 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
             BOOL isBundleReq = [firstLine hasPrefix:@"GET /api/app-bundle "];
             BOOL isSkillsGetReq = [firstLine hasPrefix:@"GET /api/skills "];
             BOOL isSkillsApplyReq = [firstLine hasPrefix:@"POST /api/skills/apply "];
-            if (!isSyncReq && !isBundleReq && !isSkillsGetReq && !isSkillsApplyReq) {
+            BOOL isChatGPTSyncReq = [firstLine hasPrefix:@"POST /api/chatgpt/sync "];
+            BOOL isChatGPTSkillsGetReq = [firstLine hasPrefix:@"GET /api/chatgpt/skills "];
+            BOOL isChatGPTSkillsApplyReq = [firstLine hasPrefix:@"POST /api/chatgpt/skills/apply "];
+            if (!isSyncReq && !isBundleReq && !isSkillsGetReq && !isSkillsApplyReq && !isChatGPTSyncReq && !isChatGPTSkillsGetReq && !isChatGPTSkillsApplyReq) {
                 NSString *resp = @"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 [self sendAllBytes:[resp UTF8String] length:strlen([resp UTF8String]) toSocket:conn];
                 close(conn);
@@ -2756,6 +2759,117 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
                     @"success": @YES,
                     @"machine_name": [NSProcessInfo processInfo].hostName ?: @"Machine 1",
                     @"skills": skills ?: @{}
+                };
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isChatGPTSkillsGetReq) {
+                NSDictionary *skills = [self scanLocalChatGPTSkillsDict];
+                NSDictionary *payload = @{
+                    @"success": @YES,
+                    @"machine_name": [self localMachineDisplayName],
+                    @"skills": skills ?: @{}
+                };
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isChatGPTSkillsApplyReq) {
+                NSDictionary *bodyObj = reqBody.length ? [NSJSONSerialization JSONObjectWithData:reqBody options:0 error:nil] : nil;
+                NSInteger appliedCount = 0;
+                if ([bodyObj isKindOfClass:[NSDictionary class]]) {
+                    NSArray *skillsToWrite = [bodyObj[@"skills"] isKindOfClass:[NSArray class]] ? bodyObj[@"skills"] : @[];
+                    for (NSDictionary *sk in skillsToWrite) {
+                        if (![sk isKindOfClass:[NSDictionary class]]) continue;
+                        NSString *name = sk[@"name"];
+                        NSDictionary *files = [sk[@"files"] isKindOfClass:[NSDictionary class]] ? sk[@"files"] : nil;
+                        NSInteger ver = MAX(1, [sk[@"version"] integerValue]);
+                        NSString *hash = sk[@"content_hash"] ?: @"";
+                        if (name.length && files && [self writeLocalChatGPTSkill:name files:files version:ver contentHash:hash markSynced:YES]) {
+                            appliedCount++;
+                        }
+                    }
+                    NSArray *markSame = [bodyObj[@"mark_same"] isKindOfClass:[NSArray class]] ? bodyObj[@"mark_same"] : @[];
+                    for (NSDictionary *sk in markSame) {
+                        if (![sk isKindOfClass:[NSDictionary class]]) continue;
+                        NSString *name = sk[@"name"];
+                        NSInteger ver = MAX(1, [sk[@"version"] integerValue]);
+                        NSString *hash = sk[@"content_hash"] ?: @"";
+                        if (name.length && hash.length) {
+                            [self markLocalChatGPTSkillSynced:name version:ver contentHash:hash];
+                        }
+                    }
+                }
+                if (appliedCount > 0 && self.eventHandler) {
+                    self.eventHandler(@"chatgptSkillsChanged", @{});
+                }
+                NSDictionary *payload = @{@"success": @YES, @"applied_count": @(appliedCount)};
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+                NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
+                [self sendAllBytes:[header UTF8String] length:strlen([header UTF8String]) toSocket:conn];
+                [self sendAllBytes:jsonData.bytes length:jsonData.length toSocket:conn];
+                close(conn);
+                return;
+            }
+
+            if (isChatGPTSyncReq) {
+                NSDictionary *bodyObj = reqBody.length ? [NSJSONSerialization JSONObjectWithData:reqBody options:0 error:nil] : nil;
+                NSArray *inAccounts = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"accounts"] isKindOfClass:[NSArray class]]) ? bodyObj[@"accounts"] : nil;
+                NSDictionary *inDeleted = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]) ? bodyObj[@"deleted_accounts"] : nil;
+                NSString *remoteMachine = ([bodyObj isKindOfClass:[NSDictionary class]] && [bodyObj[@"machine_name"] isKindOfClass:[NSString class]]) ? bodyObj[@"machine_name"] : @"Peer Mac";
+
+                NSMutableArray *exportAccounts = [NSMutableArray array];
+                NSDictionary *exportDeleted = @{};
+                NSInteger pushedToServer = 0;
+                BOOL didChangeServer = NO;
+
+                @synchronized (self.storeLock) {
+                    NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+                    if (inAccounts.count > 0 || inDeleted.count > 0) {
+                        NSDictionary *mergeStats = [self mergeTwoWayChatGPTAccountsLocked:store
+                                                                          incomingEntries:inAccounts ?: @[]
+                                                                          incomingDeleted:inDeleted ?: @{}
+                                                                            remoteMachine:remoteMachine];
+                        pushedToServer = [mergeStats[@"added"] integerValue];
+                        didChangeServer = ([mergeStats[@"added"] integerValue] > 0 || [mergeStats[@"updated"] integerValue] > 0 || [mergeStats[@"removed"] integerValue] > 0);
+                        store = [self loadChatGPTAccountsStoreLocked];
+                    }
+
+                    NSString *localMachine = [self localMachineDisplayName];
+                    for (NSDictionary *acc in store[@"accounts"]) {
+                        NSString *authRaw = [self vaultLoadKey:[self chatGPTVaultKeyForAccountId:acc[@"id"]]];
+                        if (!authRaw.length) continue;
+                        NSMutableDictionary *accOut = [acc mutableCopy];
+                        if (![accOut[@"source_machine"] isKindOfClass:[NSString class]] || ![accOut[@"source_machine"] length]) {
+                            accOut[@"source_machine"] = localMachine;
+                        }
+                        [exportAccounts addObject:@{
+                            @"account": accOut,
+                            @"auth_json": authRaw
+                        }];
+                    }
+                    exportDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? store[@"deleted_accounts"] : @{};
+                }
+
+                if (didChangeServer && self.eventHandler) {
+                    self.eventHandler(@"chatgptAccountsChanged", @{});
+                }
+
+                NSDictionary *payload = @{
+                    @"success": @YES,
+                    @"machine_name": [self localMachineDisplayName],
+                    @"accounts": exportAccounts,
+                    @"deleted_accounts": exportDeleted,
+                    @"pushed_to_peer": @(pushedToServer)
                 };
                 NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
                 NSString *header = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", (unsigned long)jsonData.length];
@@ -3062,7 +3176,7 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
 - (NSDictionary *)checkGitHubUpdate {
     NSDictionary *settings = [self loadSettingsDict];
     NSString *slug = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"] ?: @""];
-    if (!slug.length) slug = @"toda93/antigravity-switcher";
+    if (!slug.length) slug = @"toda93/ai-account-switcher";
     NSArray<NSString *> *parts = [slug componentsSeparatedByString:@"/"];
     if (parts.count != 2 || !parts[0].length || !parts[1].length) {
         return @{@"success": @NO};
@@ -3145,11 +3259,11 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         slug = [self normalizeGitHubRepoSlug:settings[@"github_update_repo"] ?: @""];
     }
     if (!slug.length) {
-        slug = @"toda93/antigravity-switcher";
+        slug = @"toda93/ai-account-switcher";
     }
     NSArray<NSString *> *parts = [slug componentsSeparatedByString:@"/"];
     if (parts.count != 2 || !parts[0].length || !parts[1].length || [slug rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
-        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập GitHub repo dạng owner/repo (ví dụ: toda93/antigravity-switcher) trong Cài đặt." en:@"Please enter a GitHub repo in owner/repo format (e.g. toda93/antigravity-switcher) in Settings."]};
+        return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập GitHub repo dạng owner/repo (ví dụ: toda93/ai-account-switcher) trong Cài đặt." en:@"Please enter a GitHub repo in owner/repo format (e.g. toda93/ai-account-switcher) in Settings."]};
     }
 
     settings[@"github_update_repo"] = slug;
@@ -3807,6 +3921,793 @@ static NSString * const kSqliteOAuthKey = @"antigravityUnifiedStateSync.oauthTok
         @"same": @(sameCount),
         @"skipped": @(skippedCount)
     };
+}
+
+#pragma mark - ChatGPT (Codex Desktop /Applications/ChatGPT.app) Accounts & Skills
+
+- (NSString *)chatGPTAuthFilePath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".codex/auth.json"];
+}
+
+- (NSString *)chatGPTAccountsFilePath {
+    return [self.appSupportDir stringByAppendingPathComponent:@"chatgpt_accounts.json"];
+}
+
+- (NSString *)chatGPTSkillsRootPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".codex/skills"];
+}
+
+- (NSString *)chatGPTSkillsMetaFilePath {
+    return [self.appSupportDir stringByAppendingPathComponent:@"chatgpt_skills_meta.json"];
+}
+
+- (NSString *)chatGPTVaultKeyForAccountId:(NSString *)accountId {
+    return [NSString stringWithFormat:@"chatgpt_%@", accountId ?: @""];
+}
+
+- (NSMutableDictionary *)loadChatGPTAccountsStoreLocked {
+    NSData *data = [NSData dataWithContentsOfFile:[self chatGPTAccountsFilePath]];
+    if (data) {
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *mut = [obj mutableCopy];
+            if (![mut[@"accounts"] isKindOfClass:[NSArray class]]) mut[@"accounts"] = [NSMutableArray array];
+            else mut[@"accounts"] = [mut[@"accounts"] mutableCopy];
+            return mut;
+        }
+    }
+    return [@{@"accounts": [NSMutableArray array], @"current_account_id": [NSNull null]} mutableCopy];
+}
+
+- (void)saveChatGPTAccountsStoreLocked:(NSDictionary *)store {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:store options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) {
+        [data writeToFile:[self chatGPTAccountsFilePath] atomically:YES];
+    }
+}
+
+- (BOOL)isChatGPTRunning {
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        NSString *bundlePath = app.bundleURL.path ?: @"";
+        NSString *bundleId = app.bundleIdentifier ?: @"";
+        if ([bundlePath containsString:@"ChatGPT.app"] || [bundleId isEqualToString:@"com.openai.codex"] || [bundleId isEqualToString:@"com.openai.chat"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)quitChatGPTIfRunning {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/osascript";
+    task.arguments = @[@"-e", @"if application \"ChatGPT\" is running then quit app \"ChatGPT\""];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    @try { [task launch]; [task waitUntilExit]; } @catch (NSException *e) {}
+
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6.0];
+    while ([[NSDate date] compare:deadline] == NSOrderedAscending) {
+        if (![self isChatGPTRunning]) return YES;
+        [NSThread sleepForTimeInterval:0.25];
+    }
+    return ![self isChatGPTRunning];
+}
+
+- (NSDictionary *)relaunchChatGPT {
+    NSString *target = @"/Applications/ChatGPT.app";
+    if (![[NSFileManager defaultManager] fileExistsAtPath:target]) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy ChatGPT.app trong /Applications." en:@"ChatGPT.app not found in /Applications."]};
+    }
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/open";
+    task.arguments = @[target];
+    @try {
+        [task launch];
+        [task waitUntilExit];
+        return @{@"success": @(task.terminationStatus == 0)};
+    } @catch (NSException *e) {
+        return @{@"success": @NO, @"error": e.reason ?: [self locVi:@"Không thể mở ChatGPT." en:@"Failed to launch ChatGPT."]};
+    }
+}
+
+- (NSDictionary *)parseChatGPTAuthJson:(NSString *)rawJson {
+    if (!rawJson.length) return nil;
+    NSData *data = [rawJson dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *tokens = [obj[@"tokens"] isKindOfClass:[NSDictionary class]] ? obj[@"tokens"] : nil;
+    NSString *idToken = tokens && [tokens[@"id_token"] isKindOfClass:[NSString class]] ? tokens[@"id_token"] : nil;
+    NSString *refreshToken = tokens && [tokens[@"refresh_token"] isKindOfClass:[NSString class]] ? tokens[@"refresh_token"] : nil;
+    NSString *apiKey = [obj[@"OPENAI_API_KEY"] isKindOfClass:[NSString class]] ? obj[@"OPENAI_API_KEY"] : nil;
+    if (!refreshToken.length && !idToken.length && !apiKey.length) return nil;
+
+    NSString *email = nil;
+    NSString *name = nil;
+    NSString *planType = nil;
+    if (idToken.length) {
+        NSArray *parts = [idToken componentsSeparatedByString:@"."];
+        if (parts.count >= 2) {
+            NSMutableString *b64 = [parts[1] mutableCopy];
+            [b64 replaceOccurrencesOfString:@"-" withString:@"+" options:0 range:NSMakeRange(0, b64.length)];
+            [b64 replaceOccurrencesOfString:@"_" withString:@"/" options:0 range:NSMakeRange(0, b64.length)];
+            while (b64.length % 4 != 0) [b64 appendString:@"="];
+            NSData *cData = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+            NSDictionary *claims = cData ? [NSJSONSerialization JSONObjectWithData:cData options:0 error:nil] : nil;
+            if ([claims isKindOfClass:[NSDictionary class]]) {
+                if ([claims[@"email"] isKindOfClass:[NSString class]]) email = claims[@"email"];
+                if ([claims[@"name"] isKindOfClass:[NSString class]]) name = claims[@"name"];
+                NSDictionary *authClaim = [claims[@"https://api.openai.com/auth"] isKindOfClass:[NSDictionary class]] ? claims[@"https://api.openai.com/auth"] : nil;
+                if (authClaim && [authClaim[@"chatgpt_plan_type"] isKindOfClass:[NSString class]]) {
+                    planType = authClaim[@"chatgpt_plan_type"];
+                }
+            }
+        }
+    }
+    NSString *fpSource = refreshToken.length ? refreshToken : (idToken.length ? idToken : apiKey);
+    NSString *fp = [self tokenFingerprint:fpSource];
+    if (!email.length) {
+        email = [NSString stringWithFormat:@"chatgpt-%@", [fp substringToIndex:MIN((NSUInteger)8, fp.length)]];
+    }
+    return @{
+        @"email": email,
+        @"name": name ?: @"",
+        @"plan_type": planType ?: @"",
+        @"auth_mode": [obj[@"auth_mode"] isKindOfClass:[NSString class]] ? obj[@"auth_mode"] : @"chatgpt",
+        @"last_refresh": [obj[@"last_refresh"] isKindOfClass:[NSString class]] ? obj[@"last_refresh"] : @"",
+        @"fingerprint": fp
+    };
+}
+
+- (NSDictionary *)listChatGPTAccounts {
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSString *rawLive = [NSString stringWithContentsOfFile:[self chatGPTAuthFilePath] encoding:NSUTF8StringEncoding error:nil];
+        NSDictionary *liveInfo = [self parseChatGPTAuthJson:rawLive];
+        if (liveInfo) {
+            NSString *liveFp = liveInfo[@"fingerprint"];
+            NSString *liveEmail = [liveInfo[@"email"] lowercaseString];
+            for (NSDictionary *acc in store[@"accounts"]) {
+                if ([acc[@"token_fingerprint"] isEqualToString:liveFp] || [[acc[@"email"] lowercaseString] isEqualToString:liveEmail]) {
+                    store[@"current_account_id"] = acc[@"id"];
+                    [self saveChatGPTAccountsStoreLocked:store];
+                    break;
+                }
+            }
+        }
+        return @{
+            @"success": @YES,
+            @"accounts": store[@"accounts"] ?: @[],
+            @"current_account_id": store[@"current_account_id"] ?: [NSNull null],
+            @"app_running": @([self isChatGPTRunning])
+        };
+    }
+}
+
+- (NSDictionary *)importCurrentChatGPTSession {
+    NSString *authPath = [self chatGPTAuthFilePath];
+    NSString *rawJson = [NSString stringWithContentsOfFile:authPath encoding:NSUTF8StringEncoding error:nil];
+    if (!rawJson.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên ChatGPT (~/.codex/auth.json)." en:@"No active ChatGPT session found (~/.codex/auth.json)."]};
+    }
+    NSDictionary *info = [self parseChatGPTAuthJson:rawJson];
+    if (!info) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không đọc được thông tin phiên từ ~/.codex/auth.json." en:@"Could not parse ~/.codex/auth.json."]};
+    }
+
+    NSString *email = info[@"email"];
+    NSString *fp = info[@"fingerprint"];
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        NSMutableDictionary *target = nil;
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            NSDictionary *acc = accounts[i];
+            if ([[acc[@"email"] lowercaseString] isEqualToString:[email lowercaseString]] || [acc[@"token_fingerprint"] isEqualToString:fp]) {
+                target = [acc mutableCopy];
+                accounts[i] = target;
+                break;
+            }
+        }
+        if (!target) {
+            target = [@{
+                @"id": [[NSUUID UUID] UUIDString],
+                @"email": email,
+                @"created_at": [self iso8601Now],
+                @"protected": @NO,
+                @"label": [NSNull null]
+            } mutableCopy];
+            [accounts addObject:target];
+        }
+        target[@"email"] = email;
+        target[@"name"] = info[@"name"] ?: @"";
+        target[@"plan_type"] = info[@"plan_type"] ?: @"";
+        target[@"auth_mode"] = info[@"auth_mode"] ?: @"chatgpt";
+        target[@"last_refresh"] = info[@"last_refresh"] ?: @"";
+        target[@"token_fingerprint"] = fp;
+        target[@"source_machine"] = [self localMachineDisplayName];
+        target[@"updated_at"] = [self iso8601Now];
+        if ([store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *del = [store[@"deleted_accounts"] mutableCopy];
+            [del removeObjectForKey:[email lowercaseString]];
+            store[@"deleted_accounts"] = del;
+        }
+        [self vaultSaveKey:[self chatGPTVaultKeyForAccountId:target[@"id"]] value:rawJson];
+        store[@"current_account_id"] = target[@"id"];
+        [self saveChatGPTAccountsStoreLocked:store];
+        return @{@"success": @YES, @"account": target};
+    }
+}
+
+- (NSDictionary *)switchToChatGPTAccount:(NSString *)accountId {
+    // Auto-preserve current live ChatGPT session before overwriting it
+    NSString *authPath = [self chatGPTAuthFilePath];
+    NSString *liveRaw = [NSString stringWithContentsOfFile:authPath encoding:NSUTF8StringEncoding error:nil];
+    NSDictionary *liveInfo = [self parseChatGPTAuthJson:liveRaw];
+    if (liveInfo && liveRaw.length) {
+        NSString *liveFp = liveInfo[@"fingerprint"];
+        NSString *matchedId = nil;
+        @synchronized (self.storeLock) {
+            NSDictionary *store = [self loadChatGPTAccountsStoreLocked];
+            for (NSDictionary *acc in store[@"accounts"]) {
+                if ([acc[@"token_fingerprint"] isEqualToString:liveFp] || [[acc[@"email"] lowercaseString] isEqualToString:[liveInfo[@"email"] lowercaseString]]) {
+                    matchedId = acc[@"id"];
+                    break;
+                }
+            }
+        }
+        if (matchedId.length > 0 && ![matchedId isEqualToString:accountId]) {
+            [self vaultSaveKey:[self chatGPTVaultKeyForAccountId:matchedId] value:liveRaw];
+        } else if (!matchedId.length) {
+            [self importCurrentChatGPTSession];
+        }
+    }
+
+    NSString *targetRaw = [self vaultLoadKey:[self chatGPTVaultKeyForAccountId:accountId]];
+    if (!targetRaw.length) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy phiên ChatGPT trong Keychain." en:@"ChatGPT session not found in Keychain."]};
+    }
+
+    BOOL wasRunning = [self isChatGPTRunning];
+    if (wasRunning && ![self quitChatGPTIfRunning]) {
+        return @{@"success": @NO, @"error": [self locVi:@"Không thể thoát ChatGPT. Hãy đóng thủ công rồi thử lại." en:@"Could not quit ChatGPT. Please close it manually and retry."]};
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:[authPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+    NSError *wErr = nil;
+    if (![targetRaw writeToFile:authPath atomically:YES encoding:NSUTF8StringEncoding error:&wErr]) {
+        return @{@"success": @NO, @"error": wErr.localizedDescription ?: [self locVi:@"Không thể ghi ~/.codex/auth.json." en:@"Failed to write ~/.codex/auth.json."]};
+    }
+    [fm setAttributes:@{NSFilePosixPermissions: @(0600)} ofItemAtPath:authPath error:nil];
+
+    NSDictionary *updatedAcc = nil;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                mut[@"last_used_at"] = [self iso8601Now];
+                accounts[i] = mut;
+                updatedAcc = mut;
+                break;
+            }
+        }
+        store[@"current_account_id"] = accountId;
+        [self saveChatGPTAccountsStoreLocked:store];
+    }
+
+    if (wasRunning) {
+        [self relaunchChatGPT];
+    }
+    return @{@"success": @YES, @"account": updatedAcc ?: @{}};
+}
+
+- (NSDictionary *)deleteChatGPTAccount:(NSString *)accountId {
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                if ([accounts[i][@"protected"] boolValue]) {
+                    return @{@"success": @NO, @"error": [self locVi:@"Tài khoản đang được bảo vệ. Hãy bỏ bảo vệ trước khi xóa." en:@"Account is protected. Unprotect it before deleting."]};
+                }
+                NSString *delEmail = [accounts[i][@"email"] isKindOfClass:[NSString class]] ? [accounts[i][@"email"] lowercaseString] : @"";
+                if (delEmail.length > 0) {
+                    NSMutableDictionary *delMap = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]
+                        ? [store[@"deleted_accounts"] mutableCopy]
+                        : [NSMutableDictionary dictionary];
+                    delMap[delEmail] = [self iso8601Now];
+                    store[@"deleted_accounts"] = delMap;
+                }
+                [accounts removeObjectAtIndex:i];
+                if ([store[@"current_account_id"] isEqualToString:accountId]) {
+                    store[@"current_account_id"] = [NSNull null];
+                }
+                [self vaultDeleteKey:[self chatGPTVaultKeyForAccountId:accountId]];
+                [self saveChatGPTAccountsStoreLocked:store];
+                return @{@"success": @YES};
+            }
+        }
+    }
+    return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản." en:@"Account not found."]};
+}
+
+- (NSDictionary *)updateChatGPTAccountMeta:(NSString *)accountId label:(NSString *)label isProtected:(BOOL)isProtected {
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSMutableArray *accounts = store[@"accounts"];
+        for (NSUInteger i = 0; i < accounts.count; i++) {
+            if ([accounts[i][@"id"] isEqualToString:accountId]) {
+                NSMutableDictionary *mut = [accounts[i] mutableCopy];
+                NSString *cleanLabel = ([label isKindOfClass:[NSString class]])
+                    ? [label stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                    : @"";
+                mut[@"label"] = cleanLabel.length > 0 ? cleanLabel : [NSNull null];
+                mut[@"protected"] = @(isProtected);
+                mut[@"updated_at"] = [self iso8601Now];
+                accounts[i] = mut;
+                [self saveChatGPTAccountsStoreLocked:store];
+                return @{@"success": @YES, @"account": mut};
+            }
+        }
+    }
+    return @{@"success": @NO, @"error": [self locVi:@"Không tìm thấy tài khoản." en:@"Account not found."]};
+}
+
+- (NSDictionary *)mergeTwoWayChatGPTAccountsLocked:(NSMutableDictionary *)store
+                                   incomingEntries:(NSArray *)incoming
+                                   incomingDeleted:(NSDictionary *)inDeleted
+                                     remoteMachine:(NSString *)remoteMachine {
+    NSString *localMachine = [self localMachineDisplayName];
+    NSString *peerLabel = remoteMachine.length > 0 ? remoteMachine : @"Peer Mac";
+
+    NSMutableDictionary *mergedDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]]
+        ? [store[@"deleted_accounts"] mutableCopy]
+        : [NSMutableDictionary dictionary];
+    if ([inDeleted isKindOfClass:[NSDictionary class]]) {
+        for (NSString *key in inDeleted.allKeys) {
+            NSString *em = [key lowercaseString];
+            NSString *ts = [inDeleted[key] isKindOfClass:[NSString class]] ? inDeleted[key] : @"";
+            NSString *cur = [mergedDeleted[em] isKindOfClass:[NSString class]] ? mergedDeleted[em] : @"";
+            if (ts.length > 0 && [ts compare:cur] == NSOrderedDescending) {
+                mergedDeleted[em] = ts;
+            }
+        }
+    }
+
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *accMap = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *rawMap = [NSMutableDictionary dictionary];
+    NSArray *oldAccounts = [store[@"accounts"] isKindOfClass:[NSArray class]] ? store[@"accounts"] : @[];
+    for (NSDictionary *acc in oldAccounts) {
+        NSString *em = [acc[@"email"] isKindOfClass:[NSString class]] ? [acc[@"email"] lowercaseString] : @"";
+        if (!em.length) continue;
+        NSMutableDictionary *mut = [acc mutableCopy];
+        if (![mut[@"source_machine"] isKindOfClass:[NSString class]] || ![mut[@"source_machine"] length]) {
+            mut[@"source_machine"] = localMachine;
+        }
+        NSString *raw = [self vaultLoadKey:[self chatGPTVaultKeyForAccountId:mut[@"id"]]];
+        if (raw.length > 0) {
+            accMap[em] = mut;
+            rawMap[em] = raw;
+        }
+    }
+
+    NSInteger addedCount = 0;
+    NSInteger updatedCount = 0;
+    NSInteger removedCount = 0;
+
+    if ([incoming isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *entry in incoming) {
+            NSDictionary *inAcc = entry[@"account"];
+            NSString *inRaw = entry[@"auth_json"];
+            if (![inAcc isKindOfClass:[NSDictionary class]] || ![inRaw isKindOfClass:[NSString class]] || !inRaw.length) continue;
+            NSString *email = inAcc[@"email"];
+            if (![email isKindOfClass:[NSString class]] || !email.length) continue;
+            NSString *emKey = [email lowercaseString];
+
+            NSString *inTs = [self accountNewestTimestamp:inAcc];
+            NSString *delTs = [mergedDeleted[emKey] isKindOfClass:[NSString class]] ? mergedDeleted[emKey] : @"";
+            if (delTs.length > 0 && [delTs compare:inTs] == NSOrderedDescending) continue;
+
+            NSMutableDictionary *inMut = [inAcc mutableCopy];
+            if (![inMut[@"id"] isKindOfClass:[NSString class]] || ![inMut[@"id"] length]) {
+                inMut[@"id"] = [[NSUUID UUID] UUIDString];
+            }
+            if (![inMut[@"source_machine"] isKindOfClass:[NSString class]] || ![inMut[@"source_machine"] length]) {
+                inMut[@"source_machine"] = peerLabel;
+            }
+
+            NSMutableDictionary *existing = accMap[emKey];
+            if (!existing) {
+                accMap[emKey] = inMut;
+                rawMap[emKey] = inRaw;
+                addedCount++;
+            } else {
+                NSString *localTs = [self accountNewestTimestamp:existing];
+                if ([inTs compare:localTs] == NSOrderedDescending) {
+                    inMut[@"id"] = existing[@"id"];
+                    if (![inMut[@"source_machine"] length] && [existing[@"source_machine"] length]) {
+                        inMut[@"source_machine"] = existing[@"source_machine"];
+                    }
+                    accMap[emKey] = inMut;
+                    rawMap[emKey] = inRaw;
+                    updatedCount++;
+                }
+            }
+        }
+    }
+
+    NSMutableSet *keepIds = [NSMutableSet set];
+    NSMutableArray *finalAccounts = [NSMutableArray array];
+    for (NSString *emKey in [[accMap allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSMutableDictionary *acc = accMap[emKey];
+        NSString *accTs = [self accountNewestTimestamp:acc];
+        NSString *delTs = [mergedDeleted[emKey] isKindOfClass:[NSString class]] ? mergedDeleted[emKey] : @"";
+        if (delTs.length > 0 && [delTs compare:accTs] == NSOrderedDescending) {
+            removedCount++;
+            continue;
+        }
+        NSString *raw = rawMap[emKey];
+        if (acc[@"id"] && raw.length) {
+            [self vaultSaveKey:[self chatGPTVaultKeyForAccountId:acc[@"id"]] value:raw];
+            [keepIds addObject:acc[@"id"]];
+            [finalAccounts addObject:acc];
+        }
+    }
+    for (NSDictionary *oldAcc in oldAccounts) {
+        NSString *oid = oldAcc[@"id"];
+        if (oid.length > 0 && ![keepIds containsObject:oid]) {
+            [self vaultDeleteKey:[self chatGPTVaultKeyForAccountId:oid]];
+        }
+    }
+
+    store[@"accounts"] = finalAccounts;
+    store[@"deleted_accounts"] = mergedDeleted;
+    NSString *curId = [store[@"current_account_id"] isKindOfClass:[NSString class]] ? store[@"current_account_id"] : nil;
+    if (!curId || ![keepIds containsObject:curId]) {
+        store[@"current_account_id"] = [NSNull null];
+    }
+    [self saveChatGPTAccountsStoreLocked:store];
+
+    return @{@"added": @(addedCount), @"updated": @(updatedCount), @"removed": @(removedCount), @"total": @(finalAccounts.count)};
+}
+
+- (NSDictionary *)syncChatGPTFromLanPeer:(NSString *)host pin:(NSString *)pin {
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedHost.length) return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập IP máy nguồn hoặc Cloudflare URL." en:@"Please enter the source machine IP or Cloudflare URL."]};
+    if (!trimmedPin.length) return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập mã PIN 6 chữ số." en:@"Please enter the 6-digit Sync PIN."]};
+    NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/chatgpt/sync"];
+    if (!url) return @{@"success": @NO, @"error": [self locVi:@"Định dạng IP hoặc URL không hợp lệ." en:@"Invalid IP or URL format."]};
+
+    NSMutableArray *localExport = [NSMutableArray array];
+    NSDictionary *localDeleted = @{};
+    NSString *localMachine = [self localMachineDisplayName];
+    @synchronized (self.storeLock) {
+        NSDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        for (NSDictionary *acc in store[@"accounts"]) {
+            NSString *raw = [self vaultLoadKey:[self chatGPTVaultKeyForAccountId:acc[@"id"]]];
+            if (!raw.length) continue;
+            NSMutableDictionary *accOut = [acc mutableCopy];
+            if (![accOut[@"source_machine"] isKindOfClass:[NSString class]] || ![accOut[@"source_machine"] length]) {
+                accOut[@"source_machine"] = localMachine;
+            }
+            [localExport addObject:@{@"account": accOut, @"auth_json": raw}];
+        }
+        localDeleted = [store[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? store[@"deleted_accounts"] : @{};
+    }
+
+    NSDictionary *reqPayload = @{@"machine_name": localMachine, @"accounts": localExport, @"deleted_accounts": localDeleted};
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:reqPayload options:0 error:nil];
+    req.timeoutInterval = 20.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp) return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không kết nối được tới máy kia." en:@"Could not connect to peer."]};
+    NSInteger status = [resp[@"status"] integerValue];
+    NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    if (status == 401) return @{@"success": @NO, @"error": [self locVi:@"Mã PIN đồng bộ không đúng." en:@"Invalid Sync PIN."]};
+    if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"Đồng bộ ChatGPT thất bại (HTTP %ld)." en:@"ChatGPT sync failed (HTTP %ld)."], (long)status]};
+    }
+
+    NSArray *incoming = [json[@"accounts"] isKindOfClass:[NSArray class]] ? json[@"accounts"] : @[];
+    NSDictionary *remoteDeleted = [json[@"deleted_accounts"] isKindOfClass:[NSDictionary class]] ? json[@"deleted_accounts"] : @{};
+    NSString *remoteMachine = [json[@"machine_name"] isKindOfClass:[NSString class]] ? json[@"machine_name"] : trimmedHost;
+    NSInteger pushedCount = [json[@"pushed_to_peer"] integerValue];
+    NSInteger pulledCount = 0;
+    NSInteger syncedCount = 0;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *store = [self loadChatGPTAccountsStoreLocked];
+        NSDictionary *stats = [self mergeTwoWayChatGPTAccountsLocked:store incomingEntries:incoming incomingDeleted:remoteDeleted remoteMachine:remoteMachine];
+        pulledCount = [stats[@"added"] integerValue];
+        syncedCount = [stats[@"total"] integerValue];
+    }
+
+    NSMutableDictionary *settings = [self loadSettingsDict];
+    settings[@"lan_peer_host"] = trimmedHost;
+    NSData *sData = [NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:nil];
+    if (sData) [sData writeToFile:[self settingsFilePath] atomically:YES];
+    [self vaultSaveKey:@"lan_peer_pin" value:trimmedPin];
+
+    return @{@"success": @YES, @"synced_count": @(syncedCount), @"pushed_count": @(pushedCount), @"pulled_count": @(pulledCount)};
+}
+
+// ChatGPT Custom Skills (~/.codex/skills, skipping .system built-ins)
+
+- (NSMutableDictionary *)loadChatGPTSkillsMetaLocked {
+    NSData *data = [NSData dataWithContentsOfFile:[self chatGPTSkillsMetaFilePath]];
+    if (data) {
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) return [obj mutableCopy];
+    }
+    return [NSMutableDictionary dictionary];
+}
+
+- (void)saveChatGPTSkillsMetaLocked:(NSDictionary *)meta {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) [data writeToFile:[self chatGPTSkillsMetaFilePath] atomically:YES];
+}
+
+- (NSDictionary *)scanLocalChatGPTSkillsDict {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self chatGPTSkillsRootPath];
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) return result;
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
+    if (!entries.count) return result;
+
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadChatGPTSkillsMetaLocked];
+        BOOL metaChanged = NO;
+        for (NSString *skillName in [entries sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![self isValidSkillName:skillName]) continue; // skips .system, .DS_Store
+            NSString *skillDir = [root stringByAppendingPathComponent:skillName];
+            BOOL entryIsDir = NO;
+            if (![fm fileExistsAtPath:skillDir isDirectory:&entryIsDir] || !entryIsDir) continue;
+            NSMutableDictionary<NSString *, NSString *> *files = [NSMutableDictionary dictionary];
+            NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:skillDir];
+            NSString *relPath = nil;
+            while ((relPath = [enumerator nextObject])) {
+                if ([[relPath lastPathComponent] isEqualToString:@".DS_Store"] || [relPath hasPrefix:@"."]) continue;
+                if (![self isValidRelativeSkillFilePath:relPath]) continue;
+                NSString *fullPath = [skillDir stringByAppendingPathComponent:relPath];
+                NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+                if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+                if ([attrs[NSFileSize] unsignedLongLongValue] > 2 * 1024 * 1024) continue;
+                NSData *fData = [NSData dataWithContentsOfFile:fullPath];
+                NSString *text = fData ? [[NSString alloc] initWithData:fData encoding:NSUTF8StringEncoding] : nil;
+                if (text) files[relPath] = text;
+            }
+            if (!files.count) continue;
+            NSString *hash = [self computeSkillContentHash:files];
+            NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+            NSInteger version = prev ? MAX(1, [prev[@"version"] integerValue]) : 1;
+            NSString *updatedAt = prev[@"updated_at"] ?: [self iso8601Now];
+            NSString *lastSyncedHash = [prev[@"last_synced_hash"] isKindOfClass:[NSString class]] ? prev[@"last_synced_hash"] : @"";
+            NSInteger lastSyncedVer = [prev[@"last_synced_version"] integerValue];
+            if (!prev) {
+                metaChanged = YES;
+            } else if (![prev[@"content_hash"] isEqualToString:hash]) {
+                version += 1;
+                updatedAt = [self iso8601Now];
+                metaChanged = YES;
+            }
+            meta[skillName] = @{@"version": @(version), @"content_hash": hash, @"updated_at": updatedAt, @"last_synced_hash": lastSyncedHash, @"last_synced_version": @(lastSyncedVer)};
+            NSString *fmVersion = [self extractFrontmatterVersionFromMarkdown:files[@"SKILL.md"]];
+            NSString *displayVersion = fmVersion.length > 0 ? fmVersion : [NSString stringWithFormat:@"%ld", (long)version];
+            result[skillName] = @{@"name": skillName, @"version": @(version), @"display_version": displayVersion, @"content_hash": hash, @"updated_at": updatedAt, @"last_synced_hash": lastSyncedHash, @"last_synced_version": @(lastSyncedVer), @"files": files};
+        }
+        if (metaChanged) [self saveChatGPTSkillsMetaLocked:meta];
+    }
+    return result;
+}
+
+- (BOOL)writeLocalChatGPTSkill:(NSString *)skillName files:(NSDictionary *)files version:(NSInteger)version contentHash:(NSString *)hash markSynced:(BOOL)markSynced {
+    if (![self isValidSkillName:skillName] || !files.count) return NO;
+    for (NSString *relPath in files.allKeys) {
+        if (![self isValidRelativeSkillFilePath:relPath] || ![files[relPath] isKindOfClass:[NSString class]]) return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self chatGPTSkillsRootPath];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *skillDir = [root stringByAppendingPathComponent:skillName];
+    [fm removeItemAtPath:skillDir error:nil];
+    if (![fm createDirectoryAtPath:skillDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    for (NSString *relPath in files.allKeys) {
+        NSString *fullPath = [skillDir stringByAppendingPathComponent:relPath];
+        [fm createDirectoryAtPath:[fullPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![files[relPath] writeToFile:fullPath atomically:YES encoding:NSUTF8StringEncoding error:nil]) return NO;
+    }
+    NSString *finalHash = hash.length ? hash : [self computeSkillContentHash:files];
+    NSInteger finalVer = MAX(1, version);
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadChatGPTSkillsMetaLocked];
+        NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+        meta[skillName] = @{
+            @"version": @(finalVer),
+            @"content_hash": finalHash,
+            @"updated_at": [self iso8601Now],
+            @"last_synced_hash": markSynced ? finalHash : (prev[@"last_synced_hash"] ?: @""),
+            @"last_synced_version": @(markSynced ? finalVer : [prev[@"last_synced_version"] integerValue])
+        };
+        [self saveChatGPTSkillsMetaLocked:meta];
+    }
+    return YES;
+}
+
+- (void)markLocalChatGPTSkillSynced:(NSString *)skillName version:(NSInteger)version contentHash:(NSString *)hash {
+    if (![self isValidSkillName:skillName] || !hash.length) return;
+    @synchronized (self.storeLock) {
+        NSMutableDictionary *meta = [self loadChatGPTSkillsMetaLocked];
+        NSDictionary *prev = [meta[skillName] isKindOfClass:[NSDictionary class]] ? meta[skillName] : nil;
+        NSInteger finalVer = MAX(1, version);
+        meta[skillName] = @{@"version": @(finalVer), @"content_hash": hash, @"updated_at": prev[@"updated_at"] ?: [self iso8601Now], @"last_synced_hash": hash, @"last_synced_version": @(finalVer)};
+        [self saveChatGPTSkillsMetaLocked:meta];
+    }
+}
+
+- (NSDictionary *)listLocalChatGPTSkills {
+    return @{@"success": @YES, @"skills": [self scanLocalChatGPTSkillsDict]};
+}
+
+- (NSDictionary *)openChatGPTSkillsFolder:(NSString *)skillName {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self chatGPTSkillsRootPath];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *target = root;
+    if ([self isValidSkillName:skillName]) {
+        NSString *candidate = [root stringByAppendingPathComponent:skillName];
+        if ([fm fileExistsAtPath:candidate]) target = candidate;
+    }
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:target]];
+    return @{@"success": @YES};
+}
+
+- (NSDictionary *)compareChatGPTSkillsWithPeer:(NSString *)host pin:(NSString *)pin {
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedHost.length) return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập IP máy nguồn hoặc Cloudflare URL." en:@"Please enter the source machine IP or Cloudflare URL."]};
+    if (!trimmedPin.length) return @{@"success": @NO, @"error": [self locVi:@"Vui lòng nhập mã PIN 6 chữ số." en:@"Please enter the 6-digit Sync PIN."]};
+    NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/chatgpt/skills"];
+    if (!url) return @{@"success": @NO, @"error": [self locVi:@"Định dạng IP hoặc URL không hợp lệ." en:@"Invalid IP or URL format."]};
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"GET";
+    [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+    req.timeoutInterval = 20.0;
+
+    NSString *httpErr = nil;
+    NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+    if (!resp) return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không kết nối được tới máy kia." en:@"Could not connect to peer."]};
+    NSInteger status = [resp[@"status"] integerValue];
+    NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+    if (status == 401) return @{@"success": @NO, @"error": [self locVi:@"Mã PIN đồng bộ không đúng." en:@"Invalid Sync PIN."]};
+    if (status == 404) return @{@"success": @NO, @"error": [self locVi:@"Máy kia chưa cập nhật bản hỗ trợ ChatGPT Skill Sync." en:@"The peer machine is running an older version without ChatGPT Skill Sync."]};
+    if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+        return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"So sánh skill ChatGPT thất bại (HTTP %ld)." en:@"ChatGPT skill compare failed (HTTP %ld)."], (long)status]};
+    }
+
+    NSDictionary *remoteSkills = [json[@"skills"] isKindOfClass:[NSDictionary class]] ? json[@"skills"] : @{};
+    NSString *remoteMachine = [json[@"machine_name"] isKindOfClass:[NSString class]] ? json[@"machine_name"] : trimmedHost;
+    NSDictionary *localSkills = [self scanLocalChatGPTSkillsDict];
+
+    NSMutableSet<NSString *> *allNames = [NSMutableSet setWithArray:localSkills.allKeys];
+    [allNames addObjectsFromArray:remoteSkills.allKeys];
+    NSMutableArray *autoPull = [NSMutableArray array];
+    NSMutableArray *autoPush = [NSMutableArray array];
+    NSMutableArray *same = [NSMutableArray array];
+    NSMutableArray *conflicts = [NSMutableArray array];
+
+    for (NSString *name in [[allNames allObjects] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSDictionary *l = localSkills[name];
+        NSDictionary *r = remoteSkills[name];
+        if (!l && r) {
+            [autoPull addObject:@{@"name": name, @"remote_version": r[@"version"] ?: @1, @"content_hash": r[@"content_hash"] ?: @"", @"files": r[@"files"] ?: @{}}];
+        } else if (l && !r) {
+            [autoPush addObject:@{@"name": name, @"local_version": l[@"version"] ?: @1, @"content_hash": l[@"content_hash"] ?: @"", @"files": l[@"files"] ?: @{}}];
+        } else if (l && r) {
+            NSString *lHash = l[@"content_hash"] ?: @"";
+            NSString *rHash = r[@"content_hash"] ?: @"";
+            if ([lHash isEqualToString:rHash]) {
+                [same addObject:@{@"name": name, @"version": @(MAX([l[@"version"] integerValue], [r[@"version"] integerValue])), @"content_hash": lHash}];
+            } else {
+                NSString *last = l[@"last_synced_hash"] ?: @"";
+                if (last.length && [lHash isEqualToString:last] && ![rHash isEqualToString:last]) {
+                    [autoPull addObject:@{@"name": name, @"remote_version": r[@"version"] ?: @1, @"content_hash": rHash, @"files": r[@"files"] ?: @{}}];
+                } else if (last.length && [rHash isEqualToString:last] && ![lHash isEqualToString:last]) {
+                    [autoPush addObject:@{@"name": name, @"local_version": l[@"version"] ?: @1, @"content_hash": lHash, @"files": l[@"files"] ?: @{}}];
+                } else {
+                    [conflicts addObject:@{@"name": name, @"local": l, @"remote": r}];
+                }
+            }
+        }
+    }
+    return @{@"success": @YES, @"remote_machine": remoteMachine, @"local_machine": [self localMachineDisplayName], @"auto_pull": autoPull, @"auto_push": autoPush, @"same": same, @"conflicts": conflicts};
+}
+
+- (NSDictionary *)applyChatGPTSkillsSyncWithPeer:(NSString *)host pin:(NSString *)pin resolutions:(NSDictionary *)resolutions {
+    NSDictionary *cmp = [self compareChatGPTSkillsWithPeer:host pin:pin];
+    if (![cmp[@"success"] boolValue]) return cmp;
+    NSString *trimmedHost = [host stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedPin = [pin stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    NSMutableArray *toWriteLocal = [NSMutableArray array];
+    NSMutableArray *toMarkLocalSame = [NSMutableArray array];
+    NSMutableArray *toPushRemote = [NSMutableArray array];
+    NSMutableArray *toMarkRemoteSame = [NSMutableArray array];
+    NSInteger pulled = 0, pushed = 0, sameCount = 0, resolved = 0, skipped = 0;
+
+    for (NSDictionary *item in cmp[@"auto_pull"]) {
+        NSInteger ver = MAX(1, [item[@"remote_version"] integerValue]);
+        [toWriteLocal addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @"", @"files": item[@"files"] ?: @{}}];
+        [toMarkRemoteSame addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @""}];
+        pulled++;
+    }
+    for (NSDictionary *item in cmp[@"auto_push"]) {
+        NSInteger ver = MAX(1, [item[@"local_version"] integerValue]);
+        [toPushRemote addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @"", @"files": item[@"files"] ?: @{}}];
+        [toMarkLocalSame addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @""}];
+        pushed++;
+    }
+    for (NSDictionary *item in cmp[@"same"]) {
+        NSInteger ver = MAX(1, [item[@"version"] integerValue]);
+        [toMarkLocalSame addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @""}];
+        [toMarkRemoteSame addObject:@{@"name": item[@"name"], @"version": @(ver), @"content_hash": item[@"content_hash"] ?: @""}];
+        sameCount++;
+    }
+    for (NSDictionary *c in cmp[@"conflicts"]) {
+        NSString *name = c[@"name"];
+        NSDictionary *l = c[@"local"];
+        NSDictionary *r = c[@"remote"];
+        NSString *choice = [resolutions[name] isKindOfClass:[NSString class]] ? resolutions[name] : @"skip";
+        NSInteger mergedVer = MAX([l[@"version"] integerValue], [r[@"version"] integerValue]) + 1;
+        if ([choice isEqualToString:@"use_local"]) {
+            [toPushRemote addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": l[@"content_hash"] ?: @"", @"files": l[@"files"] ?: @{}}];
+            [toMarkLocalSame addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": l[@"content_hash"] ?: @""}];
+            resolved++;
+        } else if ([choice isEqualToString:@"use_remote"]) {
+            [toWriteLocal addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": r[@"content_hash"] ?: @"", @"files": r[@"files"] ?: @{}}];
+            [toMarkRemoteSame addObject:@{@"name": name, @"version": @(mergedVer), @"content_hash": r[@"content_hash"] ?: @""}];
+            resolved++;
+        } else {
+            skipped++;
+        }
+    }
+
+    if (toPushRemote.count > 0 || toMarkRemoteSame.count > 0) {
+        NSURL *url = [self buildPeerUrlWithHost:trimmedHost path:@"/api/chatgpt/skills/apply"];
+        if (!url) return @{@"success": @NO, @"error": [self locVi:@"Địa chỉ máy chủ không hợp lệ." en:@"Invalid host."]};
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        [req setValue:trimmedPin forHTTPHeaderField:@"X-Sync-Pin"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"skills": toPushRemote, @"mark_same": toMarkRemoteSame} options:0 error:nil];
+        req.timeoutInterval = 30.0;
+        NSString *httpErr = nil;
+        NSDictionary *resp = [self syncHttpRequest:req error:&httpErr];
+        if (!resp) return @{@"success": @NO, @"error": httpErr ?: [self locVi:@"Không thể gửi skills ChatGPT sang máy kia." en:@"Failed to push ChatGPT skills to peer."]};
+        NSInteger status = [resp[@"status"] integerValue];
+        NSDictionary *json = [resp[@"json"] isKindOfClass:[NSDictionary class]] ? resp[@"json"] : nil;
+        if (status < 200 || status >= 300 || ![json[@"success"] boolValue]) {
+            return @{@"success": @NO, @"error": json[@"error"] ?: [NSString stringWithFormat:[self locVi:@"Áp dụng skill ChatGPT từ xa thất bại (HTTP %ld)." en:@"Remote ChatGPT skill apply failed (HTTP %ld)."], (long)status]};
+        }
+    }
+
+    for (NSDictionary *sk in toWriteLocal) {
+        [self writeLocalChatGPTSkill:sk[@"name"] files:sk[@"files"] version:[sk[@"version"] integerValue] contentHash:sk[@"content_hash"] markSynced:YES];
+    }
+    for (NSDictionary *sk in toMarkLocalSame) {
+        [self markLocalChatGPTSkillSynced:sk[@"name"] version:[sk[@"version"] integerValue] contentHash:sk[@"content_hash"]];
+    }
+
+    return @{@"success": @YES, @"pulled": @(pulled), @"pushed": @(pushed), @"resolved": @(resolved), @"same": @(sameCount), @"skipped": @(skipped)};
 }
 
 @end

@@ -39,7 +39,7 @@ function addNativeEventListener(eventName, cb) {
 // i18n
 const I18N = {
   vi: {
-    appTitle: 'Antigravity Switcher',
+    appTitle: 'AI Account Switcher',
     ideRunning: 'Antigravity đang chạy',
     ideStopped: 'Antigravity đang tắt',
     importSession: '+ Lấy phiên hiện tại',
@@ -141,8 +141,19 @@ const I18N = {
     checkingGitHub: 'Đang kiểm tra bản mới trên GitHub...',
     alreadyLatest: 'Đang ở phiên bản mới nhất (v{v})!',
     updatingFromGitHub: 'Đang tải & cài đặt bản v{v} từ GitHub...',
-    tabAccounts: 'Tài khoản',
-    tabSkills: 'Skills',
+    tabAccounts: 'Antigravity',
+    tabSkills: 'AG Skills',
+    tabChatGPT: 'ChatGPT',
+    tabChatGPTSkills: 'GPT Skills',
+    chatgptRunning: 'ChatGPT đang chạy',
+    chatgptStopped: 'ChatGPT đang tắt',
+    chatgptNoActive: 'Chưa có phiên ChatGPT nào được lưu. Bấm "+ Lấy phiên hiện tại" để lưu ~/.codex/auth.json.',
+    chatgptEmpty: 'Chưa có tài khoản ChatGPT nào được lưu.',
+    chatgptRelaunch: 'Mở lại ChatGPT',
+    chatgptSyncBtn: '⇄ Đồng bộ 2 chiều',
+    chatgptSkillsEmpty: 'Chưa có custom skill nào trong ~/.codex/skills/.',
+    chatgptSearchPlaceholder: 'Tìm email, nhãn hoặc tên máy...',
+    chatgptSynced: 'Đã đồng bộ ChatGPT 2 chiều: {n} tài khoản (nhận {pulled}, gửi {pushed})!',
     skillsSearchPlaceholder: 'Tìm skill...',
     skillsEmpty: 'Chưa có custom skill nào trong ~/.gemini/config/skills/.',
     skillsColName: 'Skill',
@@ -204,7 +215,7 @@ const I18N = {
     ghInt360: '6 giờ'
   },
   en: {
-    appTitle: 'Antigravity Switcher',
+    appTitle: 'AI Account Switcher',
     ideRunning: 'Antigravity Running',
     ideStopped: 'Antigravity Stopped',
     importSession: '+ Import Active Session',
@@ -306,8 +317,19 @@ const I18N = {
     checkingGitHub: 'Checking GitHub for updates...',
     alreadyLatest: 'Already on the latest version (v{v})!',
     updatingFromGitHub: 'Downloading & installing v{v} from GitHub...',
-    tabAccounts: 'Accounts',
-    tabSkills: 'Skills',
+    tabAccounts: 'Antigravity',
+    tabSkills: 'AG Skills',
+    tabChatGPT: 'ChatGPT',
+    tabChatGPTSkills: 'GPT Skills',
+    chatgptRunning: 'ChatGPT Running',
+    chatgptStopped: 'ChatGPT Stopped',
+    chatgptNoActive: 'No ChatGPT session matched. Click "+ Import Active Session" to save ~/.codex/auth.json.',
+    chatgptEmpty: 'No saved ChatGPT accounts yet.',
+    chatgptRelaunch: 'Relaunch ChatGPT',
+    chatgptSyncBtn: '⇄ 2-Way Sync',
+    chatgptSkillsEmpty: 'No custom skills found in ~/.codex/skills/.',
+    chatgptSearchPlaceholder: 'Search email, label, or machine...',
+    chatgptSynced: '2-way ChatGPT sync complete: {n} account(s) (pulled {pulled}, pushed {pushed})!',
     skillsSearchPlaceholder: 'Search skills...',
     skillsEmpty: 'No custom skills found in ~/.gemini/config/skills/.',
     skillsColName: 'Skill',
@@ -386,6 +408,13 @@ let state = {
   activeTab: 'accounts',
   skills: {},
   viewingSkillName: null,
+  viewingSkillProvider: 'antigravity',
+  skillCompareProvider: 'antigravity',
+  chatgptAccounts: [],
+  chatgptCurrentId: null,
+  chatgptRunning: false,
+  chatgptSkills: {},
+  editingChatGPTAccountId: null,
   availableUpdate: null,
   updateDismissed: false
 };
@@ -404,6 +433,10 @@ function applyLocale() {
   if (search) search.placeholder = t('searchPlaceholder');
   const skSearch = document.getElementById('skills-search-input');
   if (skSearch) skSearch.placeholder = t('skillsSearchPlaceholder');
+  const gptSearch = document.getElementById('chatgpt-search-input');
+  if (gptSearch) gptSearch.placeholder = t('chatgptSearchPlaceholder');
+  const gptSkSearch = document.getElementById('chatgpt-skills-search-input');
+  if (gptSkSearch) gptSkSearch.placeholder = t('skillsSearchPlaceholder');
   const cfAddr = document.getElementById('cf-address');
   if (cfAddr) cfAddr.placeholder = t('cfInitializingPlaceholder');
   const peerHost = document.getElementById('lan-peer-host');
@@ -758,6 +791,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   await loadAccounts();
   await loadSkills();
+  await loadChatGPTAccounts();
+  await loadChatGPTSkills();
 
   document.getElementById('btn-banner-notes').addEventListener('click', () => {
     if (state.availableUpdate && state.availableUpdate.release_url) {
@@ -785,12 +820,75 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('tab-accounts').addEventListener('click', () => switchMainTab('accounts'));
   document.getElementById('tab-skills').addEventListener('click', () => switchMainTab('skills'));
+  document.getElementById('tab-chatgpt').addEventListener('click', () => switchMainTab('chatgpt'));
+  document.getElementById('tab-chatgpt-skills').addEventListener('click', () => switchMainTab('chatgpt-skills'));
+
+  document.getElementById('chatgpt-search-input').addEventListener('input', renderChatGPT);
+  document.getElementById('btn-chatgpt-import').addEventListener('click', importChatGPTSession);
+  document.getElementById('btn-chatgpt-sync').addEventListener('click', async () => {
+    const st = await nativeCall('getLanSyncStatus');
+    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
+    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
+    if (!host || !pin) {
+      await openLanSyncModal();
+      showToast(t('skillsNeedPeerSetup'), 'info');
+      return;
+    }
+    const btn = document.getElementById('btn-chatgpt-sync');
+    btn.disabled = true;
+    const res = await nativeCall('syncChatGPTFromLanPeer', { host, pin });
+    btn.disabled = false;
+    if (res.success) {
+      showToast(t('chatgptSynced').replace('{n}', res.synced_count || 0).replace('{pulled}', res.pulled_count || 0).replace('{pushed}', res.pushed_count || 0), 'success');
+      await loadChatGPTAccounts();
+    } else {
+      showToast(res.error || t('toastLanSyncFailed'), 'error');
+    }
+  });
+  document.getElementById('btn-chatgpt-save-edit').addEventListener('click', async () => {
+    if (!state.editingChatGPTAccountId) return;
+    const label = document.getElementById('chatgpt-edit-label-input').value;
+    const isProtected = document.getElementById('chatgpt-edit-protected-input').checked;
+    const res = await nativeCall('updateChatGPTAccountMeta', {
+      accountId: state.editingChatGPTAccountId,
+      label,
+      protected: isProtected
+    });
+    if (res.success) {
+      closeModal('chatgpt-edit-modal');
+      await loadChatGPTAccounts();
+    } else {
+      showToast(res.error || t('toastSaveFailed'), 'error');
+    }
+  });
+
+  document.getElementById('chatgpt-skills-search-input').addEventListener('input', renderChatGPTSkillsTable);
+  document.getElementById('btn-chatgpt-skills-refresh').addEventListener('click', loadChatGPTSkills);
+  document.getElementById('btn-chatgpt-skills-open-dir').addEventListener('click', () => nativeCall('openChatGPTSkillsFolder', { skillName: '' }));
+  document.getElementById('btn-chatgpt-skills-sync').addEventListener('click', async () => {
+    const st = await nativeCall('getLanSyncStatus');
+    const host = (st && st.peer_host) || document.getElementById('lan-peer-host').value || '';
+    const pin = (st && st.peer_pin) || document.getElementById('lan-peer-pin').value || '';
+    if (host && pin) {
+      document.getElementById('lan-peer-host').value = host;
+      document.getElementById('lan-peer-pin').value = pin;
+      await runTwoWaySkillSync(host, pin, document.getElementById('btn-chatgpt-skills-sync'), 'chatgpt');
+    } else {
+      await openLanSyncModal();
+      showToast(t('skillsNeedPeerSetup'), 'info');
+    }
+  });
+
   document.getElementById('skills-search-input').addEventListener('input', renderSkillsTable);
   document.getElementById('btn-skills-refresh').addEventListener('click', loadSkills);
   document.getElementById('btn-skills-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: '' }));
-  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => nativeCall('openSkillsFolder', { skillName: state.viewingSkillName || '' }));
+  document.getElementById('btn-skill-view-open-dir').addEventListener('click', () => {
+    const action = state.viewingSkillProvider === 'chatgpt' ? 'openChatGPTSkillsFolder' : 'openSkillsFolder';
+    nativeCall(action, { skillName: state.viewingSkillName || '' });
+  });
   document.getElementById('skill-view-file-select').addEventListener('change', (e) => {
-    const sk = state.skills && state.skills[state.viewingSkillName];
+    const map = state.viewingSkillProvider === 'chatgpt' ? state.chatgptSkills : state.skills;
+    const sk = map && map[state.viewingSkillName];
     if (!sk || !sk.files) return;
     document.getElementById('skill-view-content').textContent = sk.files[e.target.value] || '';
   });
@@ -1060,7 +1158,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const pin = document.getElementById('lan-peer-pin').value;
     const btn = document.getElementById('btn-apply-skills-sync');
     btn.disabled = true;
-    const res = await nativeCall('applySkillsSyncWithPeer', {
+    const applyAction = state.skillCompareProvider === 'chatgpt' ? 'applyChatGPTSkillsSyncWithPeer' : 'applySkillsSyncWithPeer';
+    const res = await nativeCall(applyAction, {
       host,
       pin,
       resolutions: state.skillResolutions
@@ -1069,7 +1168,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (res.success) {
       closeModal('skills-compare-modal');
       showToast(t('skillsSyncDone').replace('{pulled}', res.pulled).replace('{pushed}', res.pushed).replace('{resolved}', res.resolved).replace('{skipped}', res.skipped), 'success');
-      await loadSkills();
+      if (state.skillCompareProvider === 'chatgpt') await loadChatGPTSkills();
+      else await loadSkills();
     } else {
       showToast(res.error || t('toastSkillSyncFailed'), 'error');
     }
@@ -1077,6 +1177,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   addNativeEventListener('accountsChanged', loadAccounts);
   addNativeEventListener('skillsChanged', loadSkills);
+  addNativeEventListener('chatgptAccountsChanged', loadChatGPTAccounts);
+  addNativeEventListener('chatgptSkillsChanged', loadChatGPTSkills);
   addNativeEventListener('popoverOpened', checkForAppUpdate);
   addNativeEventListener('lanSyncUpdated', (data) => {
     if (data && data.success) updateLanModalFields(data);
@@ -1121,14 +1223,195 @@ async function checkForAppUpdate() {
 }
 
 function switchMainTab(tab) {
-  state.activeTab = tab === 'skills' ? 'skills' : 'accounts';
-  document.getElementById('tab-accounts').classList.toggle('active', state.activeTab === 'accounts');
-  document.getElementById('tab-skills').classList.toggle('active', state.activeTab === 'skills');
-  document.getElementById('view-accounts').classList.toggle('hidden', state.activeTab !== 'accounts');
-  document.getElementById('view-skills').classList.toggle('hidden', state.activeTab !== 'skills');
-  if (state.activeTab === 'skills') {
-    loadSkills();
+  state.activeTab = tab;
+  document.getElementById('tab-accounts').classList.toggle('active', tab === 'accounts');
+  document.getElementById('tab-skills').classList.toggle('active', tab === 'skills');
+  document.getElementById('tab-chatgpt').classList.toggle('active', tab === 'chatgpt');
+  document.getElementById('tab-chatgpt-skills').classList.toggle('active', tab === 'chatgpt-skills');
+  document.getElementById('view-accounts').classList.toggle('hidden', tab !== 'accounts');
+  document.getElementById('view-skills').classList.toggle('hidden', tab !== 'skills');
+  document.getElementById('view-chatgpt').classList.toggle('hidden', tab !== 'chatgpt');
+  document.getElementById('view-chatgpt-skills').classList.toggle('hidden', tab !== 'chatgpt-skills');
+  if (tab === 'skills') loadSkills();
+  if (tab === 'chatgpt') loadChatGPTAccounts();
+  if (tab === 'chatgpt-skills') loadChatGPTSkills();
+}
+
+async function loadChatGPTAccounts() {
+  const res = await nativeCall('listChatGPTAccounts');
+  if (res && res.success) {
+    state.chatgptAccounts = res.accounts || [];
+    state.chatgptCurrentId = res.current_account_id || null;
+    state.chatgptRunning = !!res.app_running;
+    const cnt = document.getElementById('tab-chatgpt-count');
+    if (cnt) cnt.textContent = String(state.chatgptAccounts.length);
+    renderChatGPT();
   }
+}
+
+function renderChatGPT() {
+  const hero = document.getElementById('chatgpt-hero');
+  const listEl = document.getElementById('chatgpt-accounts-list');
+  if (!hero || !listEl) return;
+
+  const activeAcc = state.chatgptAccounts.find((a) => a.id === state.chatgptCurrentId);
+  if (!activeAcc) {
+    hero.innerHTML = `<div style="font-size:12px;color:var(--muted)">${escapeHtml(t('chatgptNoActive'))}</div>`;
+  } else {
+    hero.innerHTML = `
+      <div class="hero-header">
+        <div>
+          <div class="hero-email">${escapeHtml(activeAcc.email)}</div>
+          <div class="hero-meta">
+            <span class="badge badge-active">${t('active')}</span>
+            <span class="badge">${state.chatgptRunning ? t('chatgptRunning') : t('chatgptStopped')}</span>
+            ${activeAcc.plan_type ? `<span class="badge badge-tier">${escapeHtml(activeAcc.plan_type.toUpperCase())}</span>` : ''}
+            ${activeAcc.source_machine ? `<span class="badge badge-machine">💻 ${escapeHtml(activeAcc.source_machine)}</span>` : ''}
+            ${activeAcc.label ? `<span class="badge">${escapeHtml(activeAcc.label)}</span>` : ''}
+          </div>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="relaunchChatGPT()">${t('chatgptRelaunch')}</button>
+      </div>
+    `;
+  }
+
+  const q = ((document.getElementById('chatgpt-search-input') && document.getElementById('chatgpt-search-input').value) || '').trim().toLowerCase();
+  const filtered = state.chatgptAccounts.filter((a) => {
+    if (!q) return true;
+    return (a.email || '').toLowerCase().includes(q) || (a.label || '').toLowerCase().includes(q) || (a.source_machine || '').toLowerCase().includes(q);
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">${escapeHtml(t('chatgptEmpty'))}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((acc) => {
+    const isActive = acc.id === state.chatgptCurrentId;
+    return `
+      <div class="account-card ${isActive ? 'active' : ''}">
+        <div class="card-top">
+          <div>
+            <div class="card-email">${escapeHtml(acc.email)}</div>
+            <div class="hero-meta">
+              ${isActive ? `<span class="badge badge-active">${t('active')}</span>` : ''}
+              ${acc.plan_type ? `<span class="badge badge-tier">${escapeHtml(acc.plan_type.toUpperCase())}</span>` : ''}
+              ${acc.source_machine ? `<span class="badge badge-machine">💻 ${escapeHtml(acc.source_machine)}</span>` : ''}
+              ${acc.label ? `<span class="badge">${escapeHtml(acc.label)}</span>` : ''}
+              ${acc.protected ? `<span class="badge">🔒 ${t('protected')}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="card-actions">
+          ${!isActive ? `<button class="btn btn-primary btn-sm" onclick="switchChatGPTAccount('${acc.id}')">${t('switchBtn')}</button>` : ''}
+          <button class="btn btn-secondary btn-sm" onclick="openChatGPTEditModal('${acc.id}')">${t('editBtn')}</button>
+          ${!acc.protected ? `<button class="btn btn-danger btn-sm" onclick="deleteChatGPTAccount('${acc.id}')">${t('deleteBtn')}</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function importChatGPTSession() {
+  const res = await nativeCall('importCurrentChatGPTSession');
+  if (res.success) {
+    showToast(t('toastImported').replace('{email}', res.account.email), 'success');
+    await loadChatGPTAccounts();
+  } else {
+    showToast(res.error || t('toastImportFailed'), 'error');
+  }
+}
+
+async function switchChatGPTAccount(accountId) {
+  showToast(t('toastSwitching'), 'info');
+  const res = await nativeCall('switchChatGPTAccount', { accountId });
+  if (res.success) {
+    showToast(t('toastSwitchedTo').replace('{email}', res.account.email || 'ChatGPT'), 'success');
+    await loadChatGPTAccounts();
+  } else {
+    showToast(res.error || t('toastSwitchFailed'), 'error');
+  }
+}
+
+async function deleteChatGPTAccount(accountId) {
+  const res = await nativeCall('deleteChatGPTAccount', { accountId });
+  if (res.success) {
+    showToast(t('toastAccountRemoved'), 'success');
+    await loadChatGPTAccounts();
+  } else {
+    showToast(res.error || t('toastDeleteFailed'), 'error');
+  }
+}
+
+async function relaunchChatGPT() {
+  const res = await nativeCall('relaunchChatGPT');
+  if (res.success) {
+    showToast(t('chatgptRunning'), 'success');
+    setTimeout(loadChatGPTAccounts, 1500);
+  } else {
+    showToast(res.error || t('toastLaunchFailed'), 'error');
+  }
+}
+
+function openChatGPTEditModal(accountId) {
+  const acc = state.chatgptAccounts.find((a) => a.id === accountId);
+  if (!acc) return;
+  state.editingChatGPTAccountId = accountId;
+  document.getElementById('chatgpt-edit-email').textContent = acc.email;
+  document.getElementById('chatgpt-edit-label-input').value = acc.label || '';
+  document.getElementById('chatgpt-edit-protected-input').checked = !!acc.protected;
+  document.getElementById('chatgpt-edit-modal').classList.remove('hidden');
+}
+
+async function loadChatGPTSkills() {
+  const res = await nativeCall('listLocalChatGPTSkills');
+  if (res && res.success) {
+    state.chatgptSkills = res.skills || {};
+    const cnt = document.getElementById('tab-chatgpt-skills-count');
+    if (cnt) cnt.textContent = String(Object.keys(state.chatgptSkills).length);
+    renderChatGPTSkillsTable();
+  }
+}
+
+function renderChatGPTSkillsTable() {
+  const wrap = document.getElementById('chatgpt-skills-table-wrap');
+  if (!wrap) return;
+  const q = ((document.getElementById('chatgpt-skills-search-input') && document.getElementById('chatgpt-skills-search-input').value) || '').trim().toLowerCase();
+  const names = Object.keys(state.chatgptSkills || {}).sort().filter((name) => {
+    if (!q) return true;
+    const desc = extractSkillDescription(state.chatgptSkills[name]).toLowerCase();
+    return name.toLowerCase().includes(q) || desc.includes(q);
+  });
+  if (names.length === 0) {
+    wrap.innerHTML = `<div class="skills-empty">${escapeHtml(t('chatgptSkillsEmpty'))}</div>`;
+    return;
+  }
+  const rowsHtml = names.map((name) => {
+    const sk = state.chatgptSkills[name];
+    const desc = extractSkillDescription(sk);
+    const fileCount = Object.keys(sk.files || {}).length;
+    return `<tr data-skill="${escapeHtml(name)}">
+      <td class="skill-name-cell">
+        <strong>/${escapeHtml(name)}</strong>
+        ${desc ? `<div class="skill-desc-snippet">${escapeHtml(desc)}</div>` : ''}
+      </td>
+      <td><span class="ver-pill">${escapeHtml(formatSkillVersion(sk))}</span></td>
+      <td>${fileCount}</td>
+      <td style="color:var(--muted);font-size:11px;white-space:nowrap;">${escapeHtml(formatShortTime(sk.updated_at))}</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `<table class="skills-table">
+    <thead><tr>
+      <th>${escapeHtml(t('skillsColName'))}</th>
+      <th style="width:66px;">${escapeHtml(t('skillsColVersion'))}</th>
+      <th style="width:50px;">${escapeHtml(t('skillsColFiles'))}</th>
+      <th style="width:105px;">${escapeHtml(t('skillsColUpdated'))}</th>
+    </tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>`;
+  wrap.querySelectorAll('tbody tr').forEach((tr) => {
+    tr.addEventListener('click', () => openSkillViewModal(tr.getAttribute('data-skill'), 'chatgpt'));
+  });
 }
 
 async function loadSkills() {
@@ -1252,9 +1535,11 @@ function renderSkillsTable() {
   });
 }
 
-function openSkillViewModal(skillName) {
-  const sk = state.skills && state.skills[skillName];
+function openSkillViewModal(skillName, provider = 'antigravity') {
+  const map = provider === 'chatgpt' ? state.chatgptSkills : state.skills;
+  const sk = map && map[skillName];
   if (!sk) return;
+  state.viewingSkillProvider = provider;
   state.viewingSkillName = skillName;
   document.getElementById('skill-view-title').textContent = `/${skillName}`;
   document.getElementById('skill-view-version').textContent = formatSkillVersion(sk);
@@ -1268,11 +1553,14 @@ function openSkillViewModal(skillName) {
   document.getElementById('skill-view-modal').classList.remove('hidden');
 }
 
-async function runTwoWaySkillSync(host, pin, btn) {
+async function runTwoWaySkillSync(host, pin, btn, provider = 'antigravity') {
   if (btn) btn.disabled = true;
+  state.skillCompareProvider = provider;
+  const compareAction = provider === 'chatgpt' ? 'compareChatGPTSkillsWithPeer' : 'compareSkillsWithPeer';
+  const applyAction = provider === 'chatgpt' ? 'applyChatGPTSkillsSyncWithPeer' : 'applySkillsSyncWithPeer';
   try {
     showToast(t('skillsComparing'), 'info');
-    const res = await nativeCall('compareSkillsWithPeer', { host, pin });
+    const res = await nativeCall(compareAction, { host, pin });
     if (!res.success) {
       showToast(res.error || t('toastSkillCompareFailed'), 'error');
       return;
@@ -1288,10 +1576,11 @@ async function runTwoWaySkillSync(host, pin, btn) {
         showToast(sameCount > 0 ? t('skillsAllSynced').replace('{n}', sameCount) : t('skillsNoneFound'), 'success');
         return;
       }
-      const applyRes = await nativeCall('applySkillsSyncWithPeer', { host, pin, resolutions: {} });
+      const applyRes = await nativeCall(applyAction, { host, pin, resolutions: {} });
       if (applyRes.success) {
         showToast(t('skillsAutoMerged').replace('{pulled}', applyRes.pulled).replace('{pushed}', applyRes.pushed).replace('{same}', applyRes.same), 'success');
-        await loadSkills();
+        if (provider === 'chatgpt') await loadChatGPTSkills();
+        else await loadSkills();
       } else {
         showToast(applyRes.error || t('toastSkillSyncFailed'), 'error');
       }

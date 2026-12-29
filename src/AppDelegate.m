@@ -21,14 +21,14 @@
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     if (button) {
-        button.title = @" AG";
+        button.title = @" AI";
         if (@available(macOS 11.0, *)) {
-            NSImage *symbol = [NSImage imageWithSystemSymbolName:@"person.2.circle" accessibilityDescription:@"Antigravity Switcher"];
+            NSImage *symbol = [NSImage imageWithSystemSymbolName:@"person.2.circle" accessibilityDescription:@"AI Account Switcher"];
             if (symbol) {
                 [symbol setTemplate:YES];
                 button.image = symbol;
                 button.imagePosition = NSImageLeft;
-                button.title = @" AG";
+                button.title = @" AI";
             }
         }
         button.target = self;
@@ -276,7 +276,7 @@
                                                        styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                                                          backing:NSBackingStoreBuffered
                                                            defer:NO];
-        window.title = @"Antigravity Switcher";
+        window.title = @"AI Account Switcher";
         [window setMinSize:NSMakeSize(520, 520)];
         [window center];
         window.releasedWhenClosed = NO;
@@ -436,6 +436,31 @@
         } else if ([action isEqualToString:@"applySkillsSyncWithPeer"]) {
             NSDictionary *resolutions = [body[@"resolutions"] isKindOfClass:[NSDictionary class]] ? body[@"resolutions"] : @{};
             result = [ctrl applySkillsSyncWithPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @"" resolutions:resolutions];
+        } else if ([action isEqualToString:@"listChatGPTAccounts"]) {
+            result = [ctrl listChatGPTAccounts];
+        } else if ([action isEqualToString:@"importCurrentChatGPTSession"]) {
+            result = [ctrl importCurrentChatGPTSession];
+        } else if ([action isEqualToString:@"switchChatGPTAccount"]) {
+            result = [ctrl switchToChatGPTAccount:body[@"accountId"] ?: @""];
+        } else if ([action isEqualToString:@"deleteChatGPTAccount"]) {
+            result = [ctrl deleteChatGPTAccount:body[@"accountId"] ?: @""];
+        } else if ([action isEqualToString:@"updateChatGPTAccountMeta"]) {
+            result = [ctrl updateChatGPTAccountMeta:body[@"accountId"] ?: @""
+                                              label:body[@"label"]
+                                        isProtected:[body[@"protected"] boolValue]];
+        } else if ([action isEqualToString:@"relaunchChatGPT"]) {
+            result = [ctrl relaunchChatGPT];
+        } else if ([action isEqualToString:@"syncChatGPTFromLanPeer"]) {
+            result = [ctrl syncChatGPTFromLanPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @""];
+        } else if ([action isEqualToString:@"listLocalChatGPTSkills"]) {
+            result = [ctrl listLocalChatGPTSkills];
+        } else if ([action isEqualToString:@"openChatGPTSkillsFolder"]) {
+            result = [ctrl openChatGPTSkillsFolder:body[@"skillName"] ?: @""];
+        } else if ([action isEqualToString:@"compareChatGPTSkillsWithPeer"]) {
+            result = [ctrl compareChatGPTSkillsWithPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @""];
+        } else if ([action isEqualToString:@"applyChatGPTSkillsSyncWithPeer"]) {
+            NSDictionary *resolutions = [body[@"resolutions"] isKindOfClass:[NSDictionary class]] ? body[@"resolutions"] : @{};
+            result = [ctrl applyChatGPTSkillsSyncWithPeer:body[@"host"] ?: @"" pin:body[@"pin"] ?: @"" resolutions:resolutions];
         }
 
         [self sendResponseToWeb:callId data:result];
@@ -486,7 +511,7 @@
 
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
     NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = @"Antigravity Switcher";
+    alert.messageText = @"AI Account Switcher";
     alert.informativeText = message;
     [alert addButtonWithTitle:@"OK"];
     [alert runModal];

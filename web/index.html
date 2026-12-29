@@ -11,9 +11,9 @@
     <!-- Top Bar -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-icon">AG</div>
+        <div class="brand-icon">AI</div>
         <div>
-          <h1 data-i18n="appTitle">Antigravity Switcher</h1>
+          <h1 data-i18n="appTitle">AI Account Switcher</h1>
           <div class="ide-status" id="ide-status-pill">
             <span class="dot"></span>
             <span id="ide-status-text">Checking...</span>
@@ -44,12 +44,20 @@
       <!-- Main View Tabs -->
       <div class="main-tabs">
         <button class="main-tab active" id="tab-accounts" data-tab="accounts">
-          <span data-i18n="tabAccounts">Tài khoản</span>
+          <span data-i18n="tabAccounts">Antigravity</span>
           <span class="tab-count" id="tab-accounts-count">0</span>
         </button>
         <button class="main-tab" id="tab-skills" data-tab="skills">
-          🧩 <span data-i18n="tabSkills">Skills</span>
+          🧩 <span data-i18n="tabSkills">AG Skills</span>
           <span class="tab-count" id="tab-skills-count">0</span>
+        </button>
+        <button class="main-tab" id="tab-chatgpt" data-tab="chatgpt">
+          <span data-i18n="tabChatGPT">ChatGPT</span>
+          <span class="tab-count" id="tab-chatgpt-count">0</span>
+        </button>
+        <button class="main-tab" id="tab-chatgpt-skills" data-tab="chatgpt-skills">
+          🧩 <span data-i18n="tabChatGPTSkills">GPT Skills</span>
+          <span class="tab-count" id="tab-chatgpt-skills-count">0</span>
         </button>
       </div>
 
@@ -83,6 +91,32 @@
           </div>
         </section>
         <section class="skills-table-wrap" id="skills-table-wrap"></section>
+      </div>
+
+      <!-- ChatGPT Accounts View -->
+      <div id="view-chatgpt" class="hidden">
+        <section class="hero-card" id="chatgpt-hero"></section>
+        <section class="toolbar">
+          <input type="text" id="chatgpt-search-input" class="search-input" placeholder="Tìm email, nhãn hoặc tên máy..." />
+          <div class="toolbar-btns">
+            <button class="btn btn-secondary" id="btn-chatgpt-sync" data-i18n="chatgptSyncBtn">⇄ Đồng bộ 2 chiều</button>
+            <button class="btn btn-primary" id="btn-chatgpt-import" data-i18n="importSession">+ Lấy phiên hiện tại</button>
+          </div>
+        </section>
+        <section class="accounts-grid" id="chatgpt-accounts-list"></section>
+      </div>
+
+      <!-- ChatGPT Skills View -->
+      <div id="view-chatgpt-skills" class="hidden">
+        <section class="toolbar">
+          <input type="text" id="chatgpt-skills-search-input" class="search-input" placeholder="Tìm skill..." />
+          <div class="toolbar-btns">
+            <button class="btn btn-secondary" id="btn-chatgpt-skills-refresh" title="Refresh">↻</button>
+            <button class="btn btn-secondary" id="btn-chatgpt-skills-open-dir" title="Open Skills Folder">📂</button>
+            <button class="btn btn-primary" id="btn-chatgpt-skills-sync" data-i18n="skillsSync2Way">⇄ Đồng bộ 2 chiều</button>
+          </div>
+        </section>
+        <section class="skills-table-wrap" id="chatgpt-skills-table-wrap"></section>
       </div>
     </main>
   </div>
@@ -229,7 +263,7 @@
         <p class="section-note" data-i18n="githubUpdateNote">Cập nhật ứng dụng từ GitHub Releases</p>
         <label class="field">
           <span data-i18n="githubRepoLabel">GitHub Repository (owner/repo)</span>
-          <input type="text" id="set-github-repo" placeholder="toda93/antigravity-switcher" />
+          <input type="text" id="set-github-repo" placeholder="toda93/ai-account-switcher" />
         </label>
         <label class="field">
           <span data-i18n="githubCheckInterval">Chu kỳ kiểm tra cập nhật GitHub</span>
@@ -349,6 +383,31 @@
           <button class="btn btn-secondary" onclick="closeModal('skills-compare-modal')" data-i18n="cancel">Hủy</button>
           <button class="btn btn-primary" id="btn-apply-skills-sync" data-i18n="applySkillsSync">Áp dụng &amp; Đồng bộ</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit ChatGPT Account Modal -->
+  <div class="modal-backdrop hidden" id="chatgpt-edit-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 data-i18n="editAccount">Cài đặt tài khoản</h2>
+        <button class="icon-btn" onclick="closeModal('chatgpt-edit-modal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtitle" id="chatgpt-edit-email"></p>
+        <label class="field">
+          <span data-i18n="labelName">Nhãn (ví dụ: Work, Personal)</span>
+          <input type="text" id="chatgpt-edit-label-input" maxlength="40" />
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="chatgpt-edit-protected-input" />
+          <span data-i18n="protectAccount">Bảo vệ tài khoản (không cho xóa nhầm)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('chatgpt-edit-modal')" data-i18n="cancel">Hủy</button>
+        <button class="btn btn-primary" id="btn-chatgpt-save-edit" data-i18n="save">Lưu</button>
       </div>
     </div>
   </div>

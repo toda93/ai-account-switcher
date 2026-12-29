@@ -49,4 +49,17 @@ typedef void (^SwitcherEventBlock)(NSString *eventName, NSDictionary *data);
 - (NSDictionary *)compareSkillsWithPeer:(NSString *)host pin:(NSString *)pin;
 - (NSDictionary *)applySkillsSyncWithPeer:(NSString *)host pin:(NSString *)pin resolutions:(NSDictionary *)resolutions;
 
+// ChatGPT (Codex Desktop) Accounts & Skills
+- (NSDictionary *)listChatGPTAccounts;
+- (NSDictionary *)importCurrentChatGPTSession;
+- (NSDictionary *)switchToChatGPTAccount:(NSString *)accountId;
+- (NSDictionary *)deleteChatGPTAccount:(NSString *)accountId;
+- (NSDictionary *)updateChatGPTAccountMeta:(NSString *)accountId label:(NSString *)label isProtected:(BOOL)isProtected;
+- (NSDictionary *)relaunchChatGPT;
+- (NSDictionary *)syncChatGPTFromLanPeer:(NSString *)host pin:(NSString *)pin;
+- (NSDictionary *)listLocalChatGPTSkills;
+- (NSDictionary *)openChatGPTSkillsFolder:(NSString *)skillName;
+- (NSDictionary *)compareChatGPTSkillsWithPeer:(NSString *)host pin:(NSString *)pin;
+- (NSDictionary *)applyChatGPTSkillsSyncWithPeer:(NSString *)host pin:(NSString *)pin resolutions:(NSDictionary *)resolutions;
+
 @end

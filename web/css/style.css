@@ -446,7 +446,7 @@ body {
 
 /* Main View Tabs & Skills Table */
 .hidden { display: none !important; }
-#view-accounts, #view-skills {
+#view-accounts, #view-skills, #view-chatgpt, #view-chatgpt-skills {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -475,6 +475,7 @@ body {
 }
 .main-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 10px;
 }
